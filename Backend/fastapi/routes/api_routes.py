@@ -1917,12 +1917,6 @@ async def update_settings_api(payload: dict) -> dict:
             payload["library_channels"] = [int(v) for v in payload["library_channels"] if str(v).strip()]
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="All library_channels must be integers.")
-    if "library_fix_cap_per_day" in payload:
-        _v = payload["library_fix_cap_per_day"]
-        if isinstance(_v, bool) or not isinstance(_v, int):
-            raise HTTPException(status_code=400, detail="'library_fix_cap_per_day' must be an integer.")
-        if _v < 1:
-            raise HTTPException(status_code=400, detail="'library_fix_cap_per_day' must be a positive integer.")
     if len([k for k in ("better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled") if payload.get(k)]) > 1:
         raise HTTPException(status_code=400, detail="Enable only one poster provider at a time")
 

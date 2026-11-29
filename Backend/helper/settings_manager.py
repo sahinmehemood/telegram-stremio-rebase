@@ -92,7 +92,6 @@ _DEFAULTS: Dict[str, Any] = {
     #----- library_enabled is the plugin's own enable flag)
     "library_enabled": False,
     "library_channels": [],
-    "library_fix_cap_per_day": 5000,
     "library_bridge_secret": "",
 }
 
@@ -480,17 +479,6 @@ class Settings:
             except (TypeError, ValueError):
                 continue
         return out
-
-    @property
-    def library_fix_cap_per_day(self) -> int:
-        value = self._d.get("library_fix_cap_per_day", 5000)
-        if isinstance(value, bool):
-            return 5000
-        try:
-            value = int(value)
-        except (TypeError, ValueError):
-            return 5000
-        return value if value > 0 else 5000
 
     @property
     def library_bridge_secret(self) -> str:

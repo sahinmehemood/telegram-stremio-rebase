@@ -86,7 +86,6 @@ def _get_engine():
             act_runner=lambda d: run_act(
                 d, reads=_get_reads(), writer=_get_writer(),
                 episode_meta_getter=_get_episode_meta()),
-            cap_getter=lambda: _get_settings().library_fix_cap_per_day,
             enabled_getter=lambda: bool(
                 getattr(_get_settings(), "library_enabled", False)))
     return _state["engine"]
@@ -161,21 +160,12 @@ async def _dispatch(request, handler):
 @router.post("/apply_edit")
 async def apply_edit(request: Request):
     async def handler(payload):
-        # Gate 6 fix (m2): immediate mode shares the queue's daily
-        # cap — the same counter (design §8: the cap is unchanged).
-        # At the cap the edit is refused with daily_cap_reached,
-        # exactly as a queue item fails; a successful immediate edit
-        # is recorded by the engine and increments the counter.
-        engine = _get_engine()
-        if await engine.immediate_cap_reached():
-            return {"ok": False, "outcome": "failed",
-                    "error": "daily_cap_reached", "caption": None,
-                    "timings": None, "reasons": None, "flood_wait": None}
+        # No daily cap (Yan's ruling 2026-11-30): an immediate edit
+        # always runs, regardless of how many edits preceded it.
         decision = payload.get("decision") or payload
         result = await run_act(decision,
                                reads=_get_reads(), writer=_get_writer(),
                                episode_meta_getter=_get_episode_meta())
-        await engine.record_immediate(decision, result)
         return {"ok": result["ok"], "outcome": result["outcome"],
                 "caption": result.get("caption"),
                 "timings": result.get("timings"),
@@ -233,7 +223,6 @@ async def library_status(request: Request):
         engine_status = await _get_engine().control("status")
         return {"ok": True, "enabled": True,
                 "channels": list(settings.library_channels),
-                "fix_cap_per_day": settings.library_fix_cap_per_day,
                 "queue": engine_status}
     return await _dispatch(request, handler)
 

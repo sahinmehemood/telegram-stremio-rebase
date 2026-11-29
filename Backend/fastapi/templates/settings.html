@@ -916,12 +916,6 @@
             </label>
         </div>
         <div>
-            <label class="s-label" for="library_fix_cap_per_day">Daily fix cap</label>
-            <input type="number" id="library_fix_cap_per_day" class="s-input" min="1"
-                value="{{ settings.library_fix_cap_per_day if settings.library_fix_cap_per_day is not none else 5000 }}">
-            <p class="s-help">Maximum caption fixes the queue may apply per day.</p>
-        </div>
-        <div>
             <label class="s-label" for="library_bridge_secret">Bot token (bridge secret)</label>
             <input type="password" id="library_bridge_secret" class="s-input" autocomplete="new-password"
                 placeholder="{% if settings.library_bridge_secret_set is defined and settings.library_bridge_secret_set %}•••••••• (unchanged — leave blank to keep){% else %}Leave blank to keep the current one{% endif %}">
@@ -2073,7 +2067,6 @@ async function saveSettings() {
         dl_expire_days:                parseInt(document.getElementById('dl_expire_days').value, 10) || 0,
         library_enabled:               document.getElementById('library_enabled').checked,
         library_channels:              collectList('library_channels').map(Number),
-        library_fix_cap_per_day:       parseInt(document.getElementById('library_fix_cap_per_day').value, 10) || 5000,
         library_bridge_secret:         document.getElementById('library_bridge_secret').value,  // blank = keep
         flood_alert_enabled:           document.getElementById('flood_alert_enabled').checked,
     };
@@ -2284,7 +2277,6 @@ function renderSettings(s) {
     }
     document.getElementById('dl_expire_days').value = (s.dl_expire_days ?? 0);
     document.getElementById('library_enabled').checked = !!s.library_enabled;
-    document.getElementById('library_fix_cap_per_day').value = (s.library_fix_cap_per_day ?? 5000);
     document.getElementById('library_bridge_secret').value = '';  // never re-fill the secret
     rebuildSimpleList('library_channels_items', (Array.isArray(s.library_channels) ? s.library_channels : Object.keys(s.library_channels || {})).map(String), 'text', titles);
     toggleSkipDeleteField();

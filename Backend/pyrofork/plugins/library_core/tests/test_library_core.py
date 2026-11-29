@@ -493,8 +493,7 @@ def test_failed_edit_writes_nothing_but_queue_failure_note():
     async def act_runner(decision):
         return await act_mod.run_act(decision, reads=reads, writer=writer)
 
-    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner,
-                                   cap_getter=lambda: 5000, pace=0.0)
+    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner , pace=0.0)
 
     async def scenario():
         await engine.submit([intake_mod.validate_decision(dict(TOHG))[0]])
@@ -530,8 +529,7 @@ def test_one_act_both_modes_identical():
     async def act_runner(decision):
         return await act_mod.run_act(decision, reads=reads2, writer=writer2)
 
-    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner,
-                                   cap_getter=lambda: 5000, pace=0.0)
+    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner , pace=0.0)
 
     async def scenario():
         await engine.submit([intake_mod.validate_decision(dict(TOHG))[0]])
@@ -592,31 +590,42 @@ def test_read_field_completeness_every_row():
     assert channels[0]["title"] == "Chan"
 
 
-# ---------------- queue extras: cap + flood pause ----------------
-def test_daily_cap_fails_remaining_items():
+# ---------------- queue extras: no-cap drain + flood pause ----------------
+def test_batch_beyond_old_cap_drains_completely():
+    # Yan's ruling 2026-11-30: the daily fix cap is GONE. A batch
+    # sized beyond the old 5,000 cap is accepted and drains
+    # completely, with zero cap failures.
     db = FakeDB()
-    msg = FakeMessage(4421, caption="messy",
-                      file_name="Tales.of.Herding.Gods.S01E111.1080p.mkv")
-    reads, _b = _reads([msg])
-    writer, _c = _writer()
+    acted = []
 
     async def act_runner(decision):
-        return await act_mod.run_act(decision, reads=reads, writer=writer)
+        acted.append(decision["message_id"])
+        return {"outcome": "edited", "caption": "c", "timings": {}}
 
     engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner,
-                                   cap_getter=lambda: 0, pace=0.0)
+                                   pace=0.0)
+    item = intake_mod.validate_decision(dict(TOHG))[0]
+    items = [dict(item, message_id=100000 + i) for i in range(5001)]
 
     async def scenario():
-        await engine.submit([intake_mod.validate_decision(dict(TOHG))[0]])
-        for _ in range(100):
-            await asyncio.sleep(0.02)
-            rows = await engine.list_items()
-            if rows and rows[0]["status"] == "failed":
-                return rows[0]
-        raise AssertionError("cap never failed the item")
+        ids = await engine.submit(items)
+        assert len(ids) == 5001
+        for _ in range(2000):
+            done = await db["library_queue_history"].count_documents({})
+            if done == 5001:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError(f"queue did not drain: {done}/5001")
+        rows = await engine.list_items(limit=5001)
+        await engine.control("stop")
+        return rows
 
-    row = run(scenario())
-    assert row["error"] == "daily_cap_reached"
+    rows = run(scenario())
+    assert len(acted) == 5001
+    assert all(r["status"] == "done" and r["outcome"] == "edited"
+               for r in rows), rows[:3]
+    assert not any(r["error"] for r in rows)
 
 
 def test_flood_pause_is_persisted():
@@ -629,8 +638,7 @@ def test_flood_pause_is_persisted():
     async def act_runner(decision):
         return await act_mod.run_act(decision, reads=reads, writer=writer)
 
-    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner,
-                                   cap_getter=lambda: 5000, pace=0.0)
+    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=act_runner , pace=0.0)
 
     async def scenario():
         await engine.submit([intake_mod.validate_decision(dict(TOHG))[0]])
@@ -706,7 +714,7 @@ def _counting_engine(db, flag):
         return {"outcome": "edited", "caption": "c", "timings": {}}
 
     engine = queue_mod.QueueEngine(
-        tracking_db=db, act_runner=act_runner, cap_getter=lambda: 5000,
+        tracking_db=db, act_runner=act_runner,
         pace=0.0, enabled_getter=lambda: flag["on"])
     return engine, act_calls
 
@@ -753,8 +761,8 @@ def test_start_recovers_mid_flight_row_to_pending():
             "decision": intake_mod.validate_decision(dict(TOHG))[0],
             "channel_id": -1001, "message_id": 4421,
             "submitted_at": datetime(2026, 11, 29, tzinfo=timezone.utc),
-            "outcome": "edited", "timings": None,
-            "cap_counted": False, "cap_day": "2026-11-29"}
+            "timings": None,
+            "outcome": None}
         await engine.start()
         await asyncio.sleep(0.3)
         doc = await queue.find_one({"_id": "stale1"})
@@ -933,7 +941,7 @@ def _routes_with_settings():
     import types as _types
     routes_mod.configure(settings_getter=lambda: _types.SimpleNamespace(
         library_bridge_secret="test-secret", library_enabled=True,
-        library_channels=[], library_fix_cap_per_day=5000))
+        library_channels=[]))
     return routes_mod
 
 
@@ -1110,7 +1118,7 @@ def test_flood_paused_channel_does_not_starve_other_channels():
         return {"outcome": "edited", "caption": "c", "timings": {}}
 
     engine = queue_mod.QueueEngine(
-        tracking_db=db, act_runner=act_runner, cap_getter=lambda: 5000,
+        tracking_db=db, act_runner=act_runner,
         pace=0.0, sleep=fake_sleep, clock=lambda: now["t"])
     item_a = intake_mod.validate_decision(dict(TOHG))[0]  # channel -1001
     item_b = intake_mod.validate_decision(
@@ -1165,8 +1173,7 @@ def test_control_stop_returns_in_flight_row_to_pending():
         return {"outcome": "edited", "caption": "c", "timings": {}}
 
     engine = queue_mod.QueueEngine(
-        tracking_db=db, act_runner=act_runner, cap_getter=lambda: 5000,
-        pace=0.0)
+        tracking_db=db, act_runner=act_runner, pace=0.0)
     item = intake_mod.validate_decision(dict(TOHG))[0]
 
     async def scenario():
@@ -1310,11 +1317,12 @@ def test_is_indexed_is_scoped_to_the_channel():
     assert result["indexed"] is False, result
 
 
-def test_immediate_edit_checks_and_increments_daily_cap():
-    # Gate 6 critic m2: immediate mode used to bypass the daily cap
-    # entirely — no check, no counting. It now shares the queue's
-    # counter: at the cap it refuses with daily_cap_reached, and a
-    # successful immediate edit increments the counter.
+def test_immediate_edit_succeeds_regardless_of_prior_edits_today():
+    # Yan's ruling 2026-11-30: no daily cap on the immediate path
+    # either — repeated immediate edits keep succeeding (the old
+    # shared-cap check refused the second edit at cap=1), and the
+    # settings namespace here carries NO cap field at all, proving
+    # no code reads one.
     routes = _routes_with_settings()
     db = FakeDB()
     msg = FakeMessage(4421, caption="messy",
@@ -1322,16 +1330,27 @@ def test_immediate_edit_checks_and_increments_daily_cap():
     reads, _b = _reads([msg])
     writer, calls = _writer()
     engine = queue_mod.QueueEngine(
-        tracking_db=db, act_runner=None, cap_getter=lambda: 1, pace=0.0)
+        tracking_db=db, act_runner=None, pace=0.0)
     routes_mod.configure(reads=reads, writer=writer, engine=engine)
     decision = dict(TOHG, episode_title="Ep Title")
     payload = {"secret": "test-secret", "decision": decision}
 
-    first = run(routes.apply_edit(_FakeRequest(payload)))
-    assert first["ok"] is True and first["outcome"] == "edited", first
-    assert run(engine._today_count()) == 1  # the shared counter moved
+    for _ in range(3):
+        result = run(routes.apply_edit(_FakeRequest(payload)))
+        assert result["ok"] is True and result["outcome"] == "edited", result
+    assert len(calls) == 3  # every edit actually happened
 
-    second = run(routes.apply_edit(_FakeRequest(payload)))
-    assert second["ok"] is False, second
-    assert second["error"] == "daily_cap_reached", second
-    assert len(calls) == 1  # no second Telegram edit happened
+
+def test_library_status_reports_no_cap():
+    # The bridge status no longer carries a cap field (field gone,
+    # not null) — Yan's ruling 2026-11-30.
+    routes = _routes_with_settings()
+    db = FakeDB()
+    engine = queue_mod.QueueEngine(
+        tracking_db=db, act_runner=None, pace=0.0)
+    routes_mod.configure(engine=engine)
+    payload = {"secret": "test-secret"}
+    result = run(routes.library_status(_FakeRequest(payload)))
+    assert result["ok"] is True, result
+    assert "fix_cap_per_day" not in result, result
+    assert "cap" not in str(result).lower().replace("caption", ""), result

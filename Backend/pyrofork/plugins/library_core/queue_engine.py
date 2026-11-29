@@ -12,8 +12,9 @@ last-edit timestamps live in this process; design §9 requires
 persistence for the flood pause only), per-channel flood pause that
 PERSISTS (the library_meta doc queue_flood_state in the tracking
 DB) so a restart honours it, mid-flight items returned to pending
-on boot, daily cap FAILS remaining items with daily_cap_reached
-(never holds them).
+on boot. There is NO daily cap (Yan's ruling 2026-11-30: the cap
+is removed entirely) — the queue drains what is submitted, at the
+per-channel pace, until empty.
 
 Switch (Gate 5 fix round 1, B2): the run loop re-reads the
 `library_enabled` setting on EVERY iteration through the injected
@@ -39,17 +40,12 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 
-def _day_key(dt=None):
-    return (dt or _utcnow()).strftime("%Y-%m-%d")
-
-
 class QueueEngine:
-    def __init__(self, *, tracking_db, act_runner, cap_getter,
+    def __init__(self, *, tracking_db, act_runner,
                  pace=PACE_SECONDS, sleep=asyncio.sleep, clock=time.time,
                  enabled_getter=None):
         self._db = tracking_db
         self._act = act_runner
-        self._cap = cap_getter
         # None = always enabled (tests / direct construction); the
         # production wiring in routes.py passes the settings check.
         self._enabled = enabled_getter
@@ -84,14 +80,6 @@ class QueueEngine:
                                      self._flood_until_by_channel.items()}}},
             upsert=True)
 
-    async def _today_count(self):
-        key = _day_key()
-        n = 0
-        for coll in (self._queue(), self._history()):
-            n += await coll.count_documents(
-                {"cap_day": key, "cap_counted": True})
-        return n
-
     # ----- surface -----
     async def submit(self, items):
         now = _utcnow()
@@ -102,8 +90,7 @@ class QueueEngine:
                 "_id": row_id, "status": "pending", "decision": item,
                 "channel_id": item["channel_id"],
                 "message_id": item["message_id"],
-                "submitted_at": now, "outcome": None, "timings": None,
-                "cap_counted": False, "cap_day": _day_key(now)})
+                "submitted_at": now, "outcome": None, "timings": None})
             ids.append(row_id)
         self.ensure_running()
         return ids
@@ -116,33 +103,6 @@ class QueueEngine:
         async for doc in self._history().find(query).sort("submitted_at", 1).limit(limit):
             rows.append(_public_row(doc))
         return rows
-
-    # ----- immediate mode shares the daily cap (Gate 6 fix, m2) -----
-    async def immediate_cap_reached(self):
-        """True when today's counted fixes (queue + immediate) have
-        reached the daily cap — the SAME counter the queue checks."""
-        return await self._today_count() >= int(self._cap())
-
-    async def record_immediate(self, decision, result):
-        """Bookkeeping for one immediate-mode act (design §4 step 5):
-        a successful immediate edit lands in the queue history with
-        cap_counted set, so it counts toward the shared daily cap
-        exactly like a queue-finished item. Failed/refused immediate
-        edits are recorded in the response only and never counted."""
-        if result.get("outcome") not in ("edited", "already_matches"):
-            return
-        decision = decision if isinstance(decision, dict) else {}
-        now = _utcnow()
-        await self._history().insert_one({
-            "_id": uuid.uuid4().hex, "status": "done", "mode": "immediate",
-            "decision": decision,
-            "channel_id": decision.get("channel_id"),
-            "message_id": decision.get("message_id"),
-            "submitted_at": now, "finished_at": now,
-            "outcome": result.get("outcome"),
-            "caption": result.get("caption"),
-            "timings": result.get("timings"), "error": None,
-            "cap_counted": True, "cap_day": _day_key(now)})
 
     async def control(self, action, channel_id=None):
         if action == "stop":
@@ -248,10 +208,6 @@ class QueueEngine:
 
     async def _process(self, row):
         channel_id = row["channel_id"]
-        # Daily cap: fail, never hold (design §4).
-        if await self._today_count() >= int(self._cap()):
-            await self._finish(row, "failed", error="daily_cap_reached")
-            return
         # No flood-pause check here: _claim only hands out rows
         # whose channel is not flood-paused (M1). A flood outcome
         # below pauses the channel for the NEXT claims.
@@ -279,15 +235,13 @@ class QueueEngine:
         await self._finish(row, result.get("outcome") or "failed",
                            caption=result.get("caption"),
                            timings=result.get("timings"),
-                           error=result.get("error"),
-                           counted=result.get("outcome") in ("edited", "already_matches"))
+                           error=result.get("error"))
 
     async def _finish(self, row, outcome, caption=None, timings=None,
-                      error=None, counted=False):
+                      error=None):
         update = {"status": "done" if outcome in ("edited", "already_matches") else "failed",
                   "outcome": outcome, "caption": caption, "timings": timings,
-                  "error": error, "finished_at": _utcnow(),
-                  "cap_counted": bool(counted), "cap_day": _day_key()}
+                  "error": error, "finished_at": _utcnow()}
         await self._queue().update_one({"_id": row["_id"]}, {"$set": update})
         doc = await self._queue().find_one({"_id": row["_id"]})
         if doc is not None:
