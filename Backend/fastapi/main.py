@@ -176,6 +176,15 @@ app.include_router(stream_router)
 app.include_router(cf_router)
 app.include_router(stremio_router)
 app.include_router(webdav_router)
+# library_core plugin bridge routes (seam ledger: ledgers/library-seams.md)
+from Backend.pyrofork.plugins.library_core.routes import router as library_core_router
+app.include_router(library_core_router)
+
+
+@app.on_event("startup")
+async def _library_core_startup():
+    from Backend.pyrofork.plugins.library_core.routes import start_engine
+    await start_engine()
 
 
 #----- Public routes (no authentication)

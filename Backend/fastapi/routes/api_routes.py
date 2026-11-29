@@ -1772,6 +1772,8 @@ async def get_settings_api() -> dict:
     data["admin_password"] = ""
     data["session_secret_set"] = bool(data.get("session_secret"))
     data["session_secret"] = ""
+    data["library_bridge_secret_set"] = bool(data.get("library_bridge_secret"))
+    data["library_bridge_secret"] = ""
 
     try:
         data["database_list"] = db.get_database_list()
@@ -1806,9 +1808,11 @@ async def update_settings_api(payload: dict) -> dict:
         del payload["admin_password"]
     if "session_secret" in payload and not str(payload["session_secret"]).strip():
         del payload["session_secret"]
+    if "library_bridge_secret" in payload and not str(payload["library_bridge_secret"]).strip():
+        del payload["library_bridge_secret"]
 
     #----- Type coercion and validation
-    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "subscription", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster"}
+    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "subscription", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster", "buffer_enabled", "buffer_adaptive"}
     for key in bool_keys:
         if key in payload:
             payload[key] = bool(payload[key])
@@ -1856,6 +1860,69 @@ async def update_settings_api(payload: dict) -> dict:
         except (ValueError, TypeError):
             payload["fanart_shuffle_interval"] = 5
 
+    #----- Streaming buffer: strict validation (an integer setting must
+    #----- arrive as an integer — bools, floats and strings are rejected,
+    #----- never silently coerced; in-type out-of-range values clamp to
+    #----- the shared ranges from stream_buffer.RANGES)
+    if "buffer_profile" in payload:
+        if payload["buffer_profile"] not in ("conservative", "balanced", "aggressive", "custom"):
+            raise HTTPException(status_code=400, detail="buffer_profile must be conservative, balanced, aggressive or custom")
+    from Backend.helper.stream_buffer import RANGES as _buffer_ranges
+
+    for _key in ("buffer_workers", "buffer_readahead_mb", "buffer_cache_mb", "buffer_stall_timeout", "buffer_disk_cache_mb"):
+        if _key in payload:
+            _v = payload[_key]
+            if isinstance(_v, bool) or not isinstance(_v, int):
+                raise HTTPException(status_code=400, detail=f"'{_key}' must be an integer.")
+            _lo, _hi = _buffer_ranges[_key]
+            payload[_key] = max(_lo, min(_hi, _v))
+    if "flood_alert_enabled" in payload:
+        payload["flood_alert_enabled"] = bool(payload["flood_alert_enabled"])
+    if "buffer_seek_burst" in payload:
+        payload["buffer_seek_burst"] = bool(payload["buffer_seek_burst"])
+
+    #----- Pre-Warm: same strict pattern (ranges from prewarm.RANGES)
+    if "prewarm_profile" in payload:
+        if payload["prewarm_profile"] not in ("lite", "balanced", "aggressive", "smart"):
+            raise HTTPException(status_code=400, detail="prewarm_profile must be lite, balanced, aggressive or smart")
+    from Backend.helper.prewarm import RANGES as _prewarm_ranges
+
+    for _key in ("prewarm_mb_per_file", "prewarm_episodes_ahead", "prewarm_trigger_pct", "prewarm_daily_budget_mb"):
+        if _key in payload:
+            _v = payload[_key]
+            if isinstance(_v, bool) or not isinstance(_v, int):
+                raise HTTPException(status_code=400, detail=f"'{_key}' must be an integer.")
+            _lo, _hi = _prewarm_ranges[_key]
+            payload[_key] = max(_lo, min(_hi, _v))
+    if "prewarm_enabled" in payload:
+        payload["prewarm_enabled"] = bool(payload["prewarm_enabled"])
+    if "prewarm_only_charging" in payload:
+        payload["prewarm_only_charging"] = bool(payload["prewarm_only_charging"])
+    if "dl_expire_days" in payload:
+        _v = payload["dl_expire_days"]
+        if isinstance(_v, bool) or not isinstance(_v, int):
+            raise HTTPException(status_code=400, detail="'dl_expire_days' must be an integer.")
+        payload["dl_expire_days"] = max(0, min(3650, _v))
+
+    #----- Library: same strict pattern (the library_core plugin reads
+    #----- these keys live from the settings snapshot; an empty bridge
+    #----- secret means "keep the current one" and is dropped at the
+    #----- top of this function, like admin_password / session_secret)
+    if "library_enabled" in payload:
+        payload["library_enabled"] = bool(payload["library_enabled"])
+    if "library_channels" in payload:
+        if not isinstance(payload["library_channels"], list):
+            raise HTTPException(status_code=400, detail="'library_channels' must be a list.")
+        try:
+            payload["library_channels"] = [int(v) for v in payload["library_channels"] if str(v).strip()]
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="All library_channels must be integers.")
+    if "library_fix_cap_per_day" in payload:
+        _v = payload["library_fix_cap_per_day"]
+        if isinstance(_v, bool) or not isinstance(_v, int):
+            raise HTTPException(status_code=400, detail="'library_fix_cap_per_day' must be an integer.")
+        if _v < 1:
+            raise HTTPException(status_code=400, detail="'library_fix_cap_per_day' must be a positive integer.")
     if len([k for k in ("better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled") if payload.get(k)]) > 1:
         raise HTTPException(status_code=400, detail="Enable only one poster provider at a time")
 
@@ -1936,11 +2003,17 @@ async def update_settings_api(payload: dict) -> dict:
             payload["skip_channel"], "skip channel"
         )
 
+    if "dl_channel_id" in payload and payload["dl_channel_id"]:
+        payload["dl_channel_id"] = _validate_channel_id(
+            payload["dl_channel_id"], "DL channel"
+        )
+
     #----- The same channel id may not appear in more than one channel field.
     #----- Only AUTH ∩ ANIME is allowed, because an anime channel is an auth channel
     #----- that's flagged as anime (the receiver only indexes files from auth channels).
     _channel_fields = ("auth_channels", "manual_channels", "global_search_channels",
-                       "anime_channels", "announcement_channel", "skip_channel")
+                       "anime_channels", "announcement_channel", "skip_channel",
+                       "dl_channel_id")
     if any(field in payload for field in _channel_fields):
         current = SettingsManager.current()
 
@@ -1956,6 +2029,7 @@ async def update_settings_api(payload: dict) -> dict:
             "ANIME": _norm_ids(payload.get("anime_channels", list(current.anime_channels))),
             "ANNOUNCEMENT": _norm_ids(payload.get("announcement_channel", current.announcement_channel)),
             "SKIP": _norm_ids(payload.get("skip_channel", current.skip_channel)),
+            "DL": _norm_ids(payload.get("dl_channel_id", str(current.dl_channel_id or ""))),
         }
 
         allowed_overlap = frozenset({"AUTH", "ANIME"})
@@ -1977,7 +2051,7 @@ async def update_settings_api(payload: dict) -> dict:
                 "admin_username", "admin_password", "session_secret", "http_proxy_url",
                 "cf_stream_url", "cf_stream_secret", "cf_stream_mode",
                 "mediaflow_password", "payment_instructions", "payment_qr_url",
-                "announcement_channel", "skip_channel"):
+                "announcement_channel", "skip_channel", "dl_channel_id"):
         if key in payload and isinstance(payload[key], str):
             payload[key] = payload[key].strip()
 
@@ -2595,6 +2669,8 @@ def _bot_served_channels() -> list[dict]:
         add(s.announcement_channel, "announce")
     if s.skip_channel:
         add(s.skip_channel, "skip")
+    if s.dl_channel_id:
+        add(s.dl_channel_id, "dl")
     return [mapping[k] for k in order]
 
 
