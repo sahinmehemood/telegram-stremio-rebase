@@ -23,6 +23,48 @@ def _media_of(message):
     return None, None
 
 
+def _document_video_fields(message):
+    """(duration, width, height) from a document post's RAW message.
+
+    A parsed pyrofork ``Document`` carries NO duration/width/height
+    of its own — and NO ``attributes`` attribute at all (Phase 6
+    attempt 4, verified live: ``hasattr(document, 'attributes')``
+    is False; round 1 of this fix read it there and therefore
+    always saw an empty list on real messages). For a video sent
+    as a file, Telegram exposes those fields only on the
+    ``DocumentAttributeVideo`` entry of the RAW document's
+    ``attributes`` list, reached via the parsed message's ``.raw``:
+    ``message.raw.media.document.attributes`` — raw TL shapes:
+    ``raw.types.Message`` (.media, message.py), ``MessageMedia-
+    Document`` (.document), ``raw.types.Document`` (.attributes),
+    ``DocumentAttributeVideo`` (fields ``duration``/``w``/``h`` —
+    the dimensions are named ``w``/``h``, not ``width``/``height``).
+    Returns (None, None, None) honestly when any link of the raw
+    chain is absent or no video attribute is present (TOHG 4421's
+    raw document carries only DocumentAttributeFilename).
+    """
+    raw = getattr(message, "raw", None)
+    raw_media = getattr(raw, "media", None) if raw is not None else None
+    raw_document = (getattr(raw_media, "document", None)
+                    if raw_media is not None else None)
+    attributes = (getattr(raw_document, "attributes", None)
+                  if raw_document is not None else None)
+    for attr in attributes or []:
+        if type(attr).__name__ != "DocumentAttributeVideo" and not (
+                getattr(attr, "duration", None) is not None
+                and (getattr(attr, "w", None) is not None
+                     or getattr(attr, "width", None) is not None)):
+            continue
+        width = getattr(attr, "width", None)
+        if width is None:
+            width = getattr(attr, "w", None)
+        height = getattr(attr, "height", None)
+        if height is None:
+            height = getattr(attr, "h", None)
+        return getattr(attr, "duration", None), width, height
+    return None, None, None
+
+
 def message_to_row(message, channel_id=None):
     """Telegram message -> the design §3 full-field post row."""
     if message is None:
@@ -33,6 +75,18 @@ def message_to_row(message, channel_id=None):
                 "photo": "photo", "animation": "video", "voice": "audio"}[kind_attr]
     else:
         kind = "text"
+    duration = getattr(media, "duration", None) if media is not None else None
+    width = getattr(media, "width", None) if media is not None else None
+    height = getattr(media, "height", None) if media is not None else None
+    if kind_attr == "document" and (duration is None or width is None
+                                    or height is None):
+        d_duration, d_width, d_height = _document_video_fields(message)
+        if duration is None:
+            duration = d_duration
+        if width is None:
+            width = d_width
+        if height is None:
+            height = d_height
     date = getattr(message, "date", None)
     sent_at = None
     if isinstance(date, datetime):
@@ -48,9 +102,9 @@ def message_to_row(message, channel_id=None):
         "file_name": getattr(media, "file_name", None) if media is not None else None,
         "file_size": getattr(media, "file_size", None) if media is not None else None,
         "mime_type": getattr(media, "mime_type", None) if media is not None else None,
-        "duration_seconds": getattr(media, "duration", None) if media is not None else None,
-        "width": getattr(media, "width", None) if media is not None else None,
-        "height": getattr(media, "height", None) if media is not None else None,
+        "duration_seconds": duration,
+        "width": width,
+        "height": height,
         "sent_at": sent_at,
         "source": "telegram",
     }
@@ -107,15 +161,27 @@ class ReadSurface:
 
     async def browse_posts(self, channel_id, mode="latest", limit=20,
                            cursor=None, from_id=None, to_id=None,
-                           count=None, rng=None):
+                           count=None, rng=None, direction=None):
         client = self._client()
         limit = max(1, min(int(limit or 20), 100))
         if mode == "random":
             return await self._random(client, channel_id,
                                       int(count or limit), rng or random)
         if mode == "range":
+            # Design row 4: direction is the order the results are
+            # presented in ("forward" = ascending ids, "backward" =
+            # descending). Without it, the from_id->to_id order is
+            # kept (the historical swap convention).
+            if direction not in (None, "forward", "backward"):
+                raise ValueError(f"unknown direction: {direction!r}")
             lo, hi = int(from_id), int(to_id)
-            ids = list(range(lo, hi + 1)) if lo <= hi else list(range(lo, hi - 1, -1))
+            span = list(range(min(lo, hi), max(lo, hi) + 1))
+            if direction == "forward":
+                ids = span
+            elif direction == "backward":
+                ids = span[::-1]
+            else:
+                ids = span if lo <= hi else span[::-1]
             start = int(cursor) if cursor else 0
             page_ids = ids[start:start + limit]
             rows = [r for r in await self.fetch_posts(channel_id, page_ids) if r]
@@ -125,6 +191,10 @@ class ReadSurface:
         if mode == "beginning":
             # Forward walk by id-windows (design row 3 fallback, named
             # in the design): ids only increase; empty ids skipped.
+            # Gate 6 fix (M2): the cursor advances only past RETURNED
+            # rows — it is the id after the last returned row, never
+            # the probe position — so fetched-but-unreturned rows are
+            # re-fetched by the next page, never silently dropped.
             start = int(cursor) if cursor else 1
             rows, probe = [], start
             while len(rows) < limit and probe < start + limit * 10:
@@ -133,8 +203,9 @@ class ReadSurface:
                 rows.extend(r for r in fetched if r)
                 probe += limit
             rows = rows[:limit]
-            return {"posts": rows,
-                    "next_cursor": str(probe) if rows else None}
+            next_cursor = (str(rows[-1]["message_id"] + 1)
+                           if rows else None)
+            return {"posts": rows, "next_cursor": next_cursor}
         # latest: newest-first history walk.
         offset_id = int(cursor) if cursor else 0
         rows = []
@@ -181,12 +252,18 @@ class ReadSurface:
     async def search_posts(self, channel_id, query, limit=20, cursor=None):
         client = self._client()
         limit = max(1, min(int(limit or 20), 100))
-        offset_id = int(cursor) if cursor else 0
+        # Pyrofork's real SearchMessages.search_messages signature is
+        # (chat_id, query="", offset=0, filter=..., limit=0,
+        # from_user=None, thread_id=None) — there is NO offset_id
+        # parameter (the Phase 6 staging TypeError). Its `offset` is
+        # a sequential position in the result set, so the opaque
+        # cursor for this row is a result offset, not a message id.
+        offset = int(cursor) if cursor else 0
         rows = []
         async for message in client.search_messages(
-                channel_id, query=query, limit=limit, offset_id=offset_id):
+                channel_id, query=query, limit=limit, offset=offset):
             rows.append(message_to_row(message, channel_id))
-        next_cursor = str(rows[-1]["message_id"]) if len(rows) == limit and rows else None
+        next_cursor = str(offset + len(rows)) if len(rows) == limit and rows else None
         return {"posts": rows, "next_cursor": next_cursor}
 
     async def list_channels(self, channel_ids):

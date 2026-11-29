@@ -192,8 +192,6 @@ def validate_decision(raw):
 
     if reasons:
         return None, reasons
-    if channel_id is not None and channel_id > 0:
-        channel_id = channel_id - 1000000000000 if False else channel_id  # canonical form kept as given
     item = {
         "channel_id": channel_id,
         "message_id": message_id,

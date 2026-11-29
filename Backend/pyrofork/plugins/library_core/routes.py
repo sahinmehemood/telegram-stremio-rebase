@@ -34,7 +34,7 @@ def _settings():
 
 
 def _tracking_db():
-    from Backend.helper.database import db
+    from Backend import db
     return db.dbs["tracking"]
 
 
@@ -109,7 +109,7 @@ def _get_episode_meta():
     from .episode_meta import local_episode_meta
 
     async def _lookup(item):
-        from Backend.helper.database import db
+        from Backend import db
         getter = _state.get("tracking_db")
         tracking = getter() if getter else _tracking_db()
         return await local_episode_meta(
@@ -161,9 +161,21 @@ async def _dispatch(request, handler):
 @router.post("/apply_edit")
 async def apply_edit(request: Request):
     async def handler(payload):
-        result = await run_act(payload.get("decision") or payload,
+        # Gate 6 fix (m2): immediate mode shares the queue's daily
+        # cap — the same counter (design §8: the cap is unchanged).
+        # At the cap the edit is refused with daily_cap_reached,
+        # exactly as a queue item fails; a successful immediate edit
+        # is recorded by the engine and increments the counter.
+        engine = _get_engine()
+        if await engine.immediate_cap_reached():
+            return {"ok": False, "outcome": "failed",
+                    "error": "daily_cap_reached", "caption": None,
+                    "timings": None, "reasons": None, "flood_wait": None}
+        decision = payload.get("decision") or payload
+        result = await run_act(decision,
                                reads=_get_reads(), writer=_get_writer(),
                                episode_meta_getter=_get_episode_meta())
+        await engine.record_immediate(decision, result)
         return {"ok": result["ok"], "outcome": result["outcome"],
                 "caption": result.get("caption"),
                 "timings": result.get("timings"),
@@ -252,7 +264,8 @@ async def browse_posts(request: Request):
             payload["channel_id"], mode=payload.get("mode") or "latest",
             limit=payload.get("limit") or 20, cursor=payload.get("cursor"),
             from_id=payload.get("from_id"), to_id=payload.get("to_id"),
-            count=payload.get("count"))
+            count=payload.get("count"),
+            direction=payload.get("direction"))
         return {"ok": True, **page}
     return await _dispatch(request, handler)
 

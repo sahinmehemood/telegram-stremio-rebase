@@ -117,12 +117,46 @@ class QueueEngine:
             rows.append(_public_row(doc))
         return rows
 
+    # ----- immediate mode shares the daily cap (Gate 6 fix, m2) -----
+    async def immediate_cap_reached(self):
+        """True when today's counted fixes (queue + immediate) have
+        reached the daily cap — the SAME counter the queue checks."""
+        return await self._today_count() >= int(self._cap())
+
+    async def record_immediate(self, decision, result):
+        """Bookkeeping for one immediate-mode act (design §4 step 5):
+        a successful immediate edit lands in the queue history with
+        cap_counted set, so it counts toward the shared daily cap
+        exactly like a queue-finished item. Failed/refused immediate
+        edits are recorded in the response only and never counted."""
+        if result.get("outcome") not in ("edited", "already_matches"):
+            return
+        decision = decision if isinstance(decision, dict) else {}
+        now = _utcnow()
+        await self._history().insert_one({
+            "_id": uuid.uuid4().hex, "status": "done", "mode": "immediate",
+            "decision": decision,
+            "channel_id": decision.get("channel_id"),
+            "message_id": decision.get("message_id"),
+            "submitted_at": now, "finished_at": now,
+            "outcome": result.get("outcome"),
+            "caption": result.get("caption"),
+            "timings": result.get("timings"), "error": None,
+            "cap_counted": True, "cap_day": _day_key(now)})
+
     async def control(self, action, channel_id=None):
         if action == "stop":
             self._stopped = True
             if self._task:
-                self._task.cancel()
-                self._task = None
+                task, self._task = self._task, None
+                task.cancel()
+                # Wait for the loop to actually unwind, then return
+                # any in-flight row to pending NOW (Gate 6 fix, m4)
+                # — not only at the next boot's start() recovery.
+                await asyncio.gather(task, return_exceptions=True)
+            await self._queue().update_many(
+                {"status": "running"},
+                {"$set": {"status": "pending", "outcome": None}})
             return {"ok": True, "stopped": True}
         if action == "resume":
             self._stopped = False
@@ -159,6 +193,45 @@ class QueueEngine:
         except Exception:
             return False  # unreadable setting = off (fail-closed)
 
+    def _paused_channels(self):
+        now = self._clock()
+        return {cid for cid, until in self._flood_until_by_channel.items()
+                if until > now}
+
+    async def _claim(self):
+        """Claim the oldest CLAIMABLE row (Gate 6 fix, M1).
+
+        Claim-time eligibility: a row whose channel is inside a
+        persisted flood pause (until its resume time) is NOT
+        claimable, so a paused channel can never head-of-line block
+        the loop — other channels' rows keep processing (design
+        §4). Returns (row, wait): row is the claimed row or None;
+        wait is the suggested idle sleep when nothing is claimable
+        (bounded by the earliest pause expiry, so the loop waits
+        without busy-spinning and wakes when a pause lifts)."""
+        paused = self._paused_channels()
+        saw_paused_row = False
+        cursor = self._queue().find(
+            {"status": {"$in": ["pending", "flood_paused"]}}
+        ).sort("submitted_at", 1)
+        async for candidate in cursor:
+            if candidate.get("channel_id") in paused:
+                saw_paused_row = True
+                continue
+            row = await self._queue().find_one_and_update(
+                {"_id": candidate["_id"],
+                 "status": {"$in": ["pending", "flood_paused"]}},
+                {"$set": {"status": "running"}},
+                return_document=True)
+            if row is not None:
+                return row, 0.0
+        if saw_paused_row and paused:
+            earliest = min(
+                until for cid, until in self._flood_until_by_channel.items()
+                if cid in paused)
+            return None, max(0.05, min(earliest - self._clock(), 5.0))
+        return None, 0.25
+
     async def _run(self):
         await self._load_flood_state()
         while not self._stopped:
@@ -167,12 +240,9 @@ class QueueEngine:
                 # queued until the setting flips back (B2).
                 await self._sleep(0.25)
                 continue
-            row = await self._queue().find_one_and_update(
-                {"status": {"$in": ["pending", "flood_paused"]}},
-                {"$set": {"status": "running"}},
-                sort=[("submitted_at", 1)], return_document=True)
+            row, wait = await self._claim()
             if row is None:
-                await self._sleep(0.25)
+                await self._sleep(wait)
                 continue
             await self._process(row)
 
@@ -182,17 +252,9 @@ class QueueEngine:
         if await self._today_count() >= int(self._cap()):
             await self._finish(row, "failed", error="daily_cap_reached")
             return
-        # Flood pause for this channel (persisted; survives restart).
-        until = self._flood_until_by_channel.get(channel_id, 0.0)
-        if until > self._clock():
-            await self._queue().update_one(
-                {"_id": row["_id"]},
-                {"$set": {"status": "flood_paused",
-                          "resume_at": until}})
-            await self._sleep(min(until - self._clock(), 5.0))
-            await self._queue().update_one(
-                {"_id": row["_id"]}, {"$set": {"status": "pending"}})
-            return
+        # No flood-pause check here: _claim only hands out rows
+        # whose channel is not flood-paused (M1). A flood outcome
+        # below pauses the channel for the NEXT claims.
         # Per-channel pace floor 1.0s.
         last = self._last_edit_by_channel.get(channel_id, 0.0)
         wait = self._pace - (self._clock() - last)
@@ -204,15 +266,15 @@ class QueueEngine:
             seconds = float(result.get("flood_wait") or 30)
             self._flood_until_by_channel[channel_id] = self._clock() + seconds
             await self._save_flood_state()
+            # Park the row as flood_paused and return WITHOUT
+            # sleeping (M1): _claim skips this channel until the
+            # pause expires, then the row is claimable again.
             await self._queue().update_one(
                 {"_id": row["_id"]},
                 {"$set": {"status": "flood_paused",
                           "outcome": "flood_wait",
+                          "resume_at": self._flood_until_by_channel[channel_id],
                           "timings": result.get("timings")}})
-            await self._sleep(min(seconds, 5.0))
-            await self._queue().update_one(
-                {"_id": row["_id"], "status": "flood_paused"},
-                {"$set": {"status": "pending"}})
             return
         await self._finish(row, result.get("outcome") or "failed",
                            caption=result.get("caption"),

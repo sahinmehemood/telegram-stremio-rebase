@@ -170,7 +170,7 @@ async def local_episode_meta(item, *, all_dbs=None, tracking_db=None):
     if season is None or episode is None:
         return {}
     if all_dbs is None or tracking_db is None:
-        from Backend.helper.database import db
+        from Backend import db
         if all_dbs is None:
             all_dbs = db.dbs
         if tracking_db is None:
