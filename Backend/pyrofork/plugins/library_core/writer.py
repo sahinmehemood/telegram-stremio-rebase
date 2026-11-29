@@ -105,11 +105,21 @@ class CaptionWriter:
     def _resolve_edit_fn(self):
         if self._edit_fn is not None:
             return self._edit_fn
+        from pyrogram import enums
+
         from Backend.pyrofork.bot import StreamBot
 
         async def _edit(chat_id, msg_id, caption):
+            # Parse mode MUST be the enum, never the string "html":
+            # this tree's pyrofork raises `Invalid parse mode "html"`
+            # for a string before any Telegram call (Phase 8 Proof
+            # 4a, live). The tree's own proven pattern passes the
+            # enum — helper/task_manager.py:49
+            # `parse_mode=ParseMode.HTML`, pyrofork/plugins/
+            # dl_link.py:382 `parse_mode=enums.ParseMode.HTML`.
             return await StreamBot.edit_message_caption(
-                chat_id, msg_id, caption=caption, parse_mode="html")
+                chat_id, msg_id, caption=caption,
+                parse_mode=enums.ParseMode.HTML)
 
         return _edit
 

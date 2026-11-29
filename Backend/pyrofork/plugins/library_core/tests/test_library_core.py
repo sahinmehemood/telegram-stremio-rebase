@@ -1354,3 +1354,109 @@ def test_library_status_reports_no_cap():
     assert result["ok"] is True, result
     assert "fix_cap_per_day" not in result, result
     assert "cap" not in str(result).lower().replace("caption", ""), result
+
+
+# ---------------- Phase 8 fix round: production-shape regressions ----------------
+def test_writer_default_bot_client_edit_uses_parse_mode_enum():
+    # Phase 8 Proof 4a (live): EVERY caption edit failed with
+    # `Invalid parse mode "html"` — writer.py passed the STRING
+    # "html" where this tree's pyrofork requires enums.ParseMode
+    # (the tree's own code passes the enum: helper/task_manager.py:49
+    # `parse_mode=ParseMode.HTML`; pyrofork/plugins/dl_link.py:382
+    # `parse_mode=enums.ParseMode.HTML`). The old fakes accepted any
+    # parse_mode — more generous than production. This fake is
+    # production-shaped: it enforces pyrofork's real contract using
+    # the tree's actual pyrogram enums, and the writer is driven
+    # through its PRODUCTION path (no injected edit_fn; the app bot
+    # client module is the fake in sys.modules).
+    from pyrogram import enums
+
+    calls = []
+
+    class StrictBot:
+        async def edit_message_caption(self, chat_id, message_id,
+                                       caption=None, parse_mode=None):
+            calls.append(parse_mode)
+            if not isinstance(parse_mode, enums.ParseMode):
+                raise ValueError(f'Invalid parse mode "{parse_mode}"')
+            return None
+
+    fake_bot_mod = types.ModuleType("Backend.pyrofork.bot")
+    fake_bot_mod.StreamBot = StrictBot()
+    saved = sys.modules.get("Backend.pyrofork.bot")
+    sys.modules["Backend.pyrofork.bot"] = fake_bot_mod
+    try:
+        writer = writer_mod.CaptionWriter()  # production edit path
+        result = run(writer.edit_caption(-1001, 5, "cap"))
+    finally:
+        if saved is None:
+            sys.modules.pop("Backend.pyrofork.bot", None)
+        else:
+            sys.modules["Backend.pyrofork.bot"] = saved
+    assert result["ok"] is True, result
+    assert calls == [enums.ParseMode.HTML], calls
+
+
+def test_beginning_paging_crosses_huge_id_gap():
+    # Phase 8 Proof 4d (live): the Donghua channel has content at
+    # id 1, then NOTHING until ~3939. The Gate 6 M2 cursor advances
+    # only past RETURNED rows, so an all-empty probe window returned
+    # next_cursor=None and the forward walk dead-ended at id 2.
+    # Sparse fake shaped like the live channel: beginning paging
+    # must reach the high-id content, every post exactly once.
+    present = [1] + list(range(3939, 3950))
+    msgs = [FakeMessage(i, caption=f"Series ep {i}",
+                        file_name=f"S.S01E{i:03d}.1080p.mkv")
+            for i in present]
+    reads, _bot = _reads(msgs)
+    seen = []
+    cursor = None
+    for _ in range(500):
+        page = run(reads.browse_posts(-1001, mode="beginning", limit=5,
+                                      cursor=cursor))
+        seen.extend(p["message_id"] for p in page["posts"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert cursor is None, "paging never terminated"
+    assert seen == present, seen  # every post, exactly once, in order
+
+
+def test_stamp_choice_from_decision_is_honoured():
+    # Phase 8 Proof 4a observation + design §5: the stamp choice
+    # comes FROM the decision ("the bot can always override it by
+    # naming the stamp in its decision"); the imdb-else-tmdb default
+    # applies ONLY when the decision is silent. Before this fix the
+    # act never passed item["stamp"] to the render and _stamp always
+    # let caption_with_id prefer imdb — a stamp="tmdb" decision
+    # rendered the identical IMDb caption as stamp="imdb".
+    base = dict(name="Tales of Herding Gods", media_type="donghua",
+                slot={"kind": "se", "season": 1, "episode": 51},
+                ids={"tmdb": 236534, "imdb": "tt33501934"},
+                quality="1080p")
+    tmdb_cap = render.render_caption(**base, stamp="tmdb")
+    imdb_cap = render.render_caption(**base, stamp="imdb")
+    assert tmdb_cap != imdb_cap
+    assert "themoviedb.org/tv/236534" in tmdb_cap, tmdb_cap
+    assert "imdb.com/title/tt33501934" in imdb_cap, imdb_cap
+    # The default (decision silent on the stamp) is unchanged.
+    assert render.render_caption(**base) == imdb_cap
+    # Validation must agree with the honoured stamp, not the default.
+    ok, err, _proof = render.validate_rendering(
+        tmdb_cap, media_type="donghua", slot=base["slot"],
+        ids=base["ids"], stamp="tmdb")
+    assert ok, err
+
+
+def test_act_renders_the_decisions_stamp():
+    # End-to-end plumbing: decision -> intake -> act -> render.
+    msg = FakeMessage(4421, caption="messy",
+                      file_name="Tales.of.Herding.Gods.S01E051.1080p.mkv")
+    reads, _b = _reads([msg])
+    writer, _c = _writer()
+    decision = dict(TOHG, message_id=4421, season=1, episode=51,
+                    stamp="tmdb")
+    result = run(act_mod.run_act(decision, reads=reads, writer=writer,
+                                 dry_run=True))
+    assert result["outcome"] == "would_edit", result
+    assert "themoviedb.org/tv/236534" in result["caption"], result

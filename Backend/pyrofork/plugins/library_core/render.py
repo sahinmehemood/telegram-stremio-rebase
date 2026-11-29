@@ -400,13 +400,25 @@ def _build_line1(*, name, media_type, slot, quality, tokens, episode_title,
     return line1
 
 
-def _stamp(line1: str, *, ids, media_type) -> str:
+def _stamp(line1: str, *, ids, media_type, stamp=None) -> str:
     ids = ids or {}
+    # Design §5: the stamp choice comes FROM the decision; the
+    # imdb-else-tmdb default inside caption_with_id applies only
+    # when the decision is silent. A named imdb/tmdb stamp is
+    # honoured by offering caption_with_id ONLY that provider's id.
+    # (tvdb/kitsu name providers build_id_link cannot stamp; they
+    # keep the default path — only imdb/tmdb are stampable.)
+    imdb_id = ids.get("imdb")
+    tmdb_id = ids.get("tmdb")
+    if stamp == "imdb":
+        tmdb_id = None
+    elif stamp == "tmdb":
+        imdb_id = None
     out = caption_with_id(
         line1,
         {
-            "imdb_id": ids.get("imdb"),
-            "tmdb_id": ids.get("tmdb"),
+            "imdb_id": imdb_id,
+            "tmdb_id": tmdb_id,
             "media_type": media_type,
         },
     )
@@ -417,7 +429,8 @@ def _stamp(line1: str, *, ids, media_type) -> str:
 
 def render_caption(*, name, media_type, slot, ids, quality,
                    preserve_tokens=(), episode_title=None, part=None,
-                   is_zip=False, year=None, indexed_media_type=None) -> str:
+                   is_zip=False, year=None, indexed_media_type=None,
+                   stamp=None) -> str:
     """Render the proper caption for one decision (D§3).
 
     slot: {"kind": "se", "season": int, "episode": int}
@@ -427,6 +440,9 @@ def render_caption(*, name, media_type, slot, ids, quality,
     ids: {"imdb": ..., "tmdb": ..., "tvdb": ..., "kitsu": ...}
         (values or None; the stamp uses imdb, else tmdb — the real
         caption_with_id decides).
+    stamp: the decision's stamp choice (design §5) — "imdb"/"tmdb"
+        names the provider whose link is rendered; None keeps the
+        default (imdb if present, else tmdb).
     quality: a token like "1080p" / "4K".
     year: movies only (D§3: year is movies-only).
 
@@ -461,7 +477,7 @@ def render_caption(*, name, media_type, slot, ids, quality,
             quality=str(quality).strip(), tokens=tokens,
             episode_title=episode_title, part=part, is_zip=is_zip,
             year=year)
-        caption = _stamp(line1, ids=ids, media_type=media_type)
+        caption = _stamp(line1, ids=ids, media_type=media_type, stamp=stamp)
         if len(caption) <= TELEGRAM_CAPTION_LIMIT:
             return caption
         if not tokens:
@@ -481,30 +497,34 @@ def _parse_target(caption: str) -> str:
     return html.unescape(first)
 
 
-def _stamp_error(caption: str, *, ids, media_type):
+def _stamp_error(caption: str, *, ids, media_type, stamp=None):
     ids = ids or {}
-    if build_id_link(ids.get("imdb"), ids.get("tmdb"), media_type) is None:
+    # The intended stamp follows the decision's stamp choice when
+    # one is named (design §5), else the imdb-else-tmdb default.
+    imdb_id = ids.get("imdb") if stamp != "tmdb" else None
+    tmdb_id = ids.get("tmdb") if stamp != "imdb" else None
+    if build_id_link(imdb_id, tmdb_id, media_type) is None:
         return "no stampable ID"
     found = extract_default_id(caption or "")
     if found is None:
         return "stamp missing from caption"
     expected = None
-    imdb = ids.get("imdb")
+    imdb = imdb_id
     if imdb and str(imdb).startswith("tt"):
         expected = str(imdb)
-    elif ids.get("tmdb") is not None:
-        expected = str(ids.get("tmdb"))
+    elif tmdb_id is not None:
+        expected = str(tmdb_id)
     if expected is not None and str(found) != expected:
         return f"stamp id mismatch: caption carries {found}, intended {expected}"
     return None
 
 
-def _validate(caption, *, media_type, slot, ids):
+def _validate(caption, *, media_type, slot, ids, stamp=None):
     kind = (slot or {}).get("kind")
     proof = "parser" if kind in ("movie", "se") else "placement_pending"
     if not caption or not str(caption).strip():
         return (False, "empty caption", proof)
-    err = _stamp_error(caption, ids=ids, media_type=media_type)
+    err = _stamp_error(caption, ids=ids, media_type=media_type, stamp=stamp)
     if err:
         return (False, err, proof)
     target = _parse_target(caption)
@@ -570,12 +590,13 @@ def _validate(caption, *, media_type, slot, ids):
     return (False, f"unknown slot kind: {kind!r}", proof)
 
 
-def validate_rendering(caption, *, media_type, slot, ids):
+def validate_rendering(caption, *, media_type, slot, ids, stamp=None):
     """Validate a rendered caption. Returns (ok, error, proof) —
     see the module docstring for the exact contract. Every call is
     timed into VALIDATE_TIMINGS_MS (§2.4 p95 seam)."""
     started = time.perf_counter()
     try:
-        return _validate(caption, media_type=media_type, slot=slot, ids=ids)
+        return _validate(caption, media_type=media_type, slot=slot,
+                         ids=ids, stamp=stamp)
     finally:
         VALIDATE_TIMINGS_MS.append((time.perf_counter() - started) * 1000.0)

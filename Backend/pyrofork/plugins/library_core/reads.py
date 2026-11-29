@@ -191,20 +191,44 @@ class ReadSurface:
         if mode == "beginning":
             # Forward walk by id-windows (design row 3 fallback, named
             # in the design): ids only increase; empty ids skipped.
-            # Gate 6 fix (M2): the cursor advances only past RETURNED
-            # rows — it is the id after the last returned row, never
-            # the probe position — so fetched-but-unreturned rows are
-            # re-fetched by the next page, never silently dropped.
+            # Cursor rules (Gate 6 M2 + Phase 8 fix, Proof 4d):
+            # (a) rows TRUNCATED by limit -> cursor = last returned
+            #     id + 1 (the M2 property: fetched-but-unreturned
+            #     rows are re-fetched by the next page, never
+            #     silently dropped);
+            # (b) every fetched row returned (page not truncated) ->
+            #     cursor = the probe position: the whole probed
+            #     window is accounted for, so an all-empty window
+            #     ADVANCES the walk past the gap instead of
+            #     dead-ending it (live channels have huge id gaps:
+            #     content at id 1, then nothing until ~3939);
+            # (c) termination (next_cursor None) ONLY when the probe
+            #     has passed the channel's newest id (known from a
+            #     newest-first history probe) and every fetched row
+            #     was returned — a probe that has not reached the
+            #     newest id always yields a continuation cursor.
             start = int(cursor) if cursor else 1
+            newest = None
+            async for message in client.get_chat_history(
+                    channel_id, limit=1):
+                newest = getattr(message, "id", None)
+            if newest is None or start > int(newest):
+                return {"posts": [], "next_cursor": None}
+            newest = int(newest)
             rows, probe = [], start
             while len(rows) < limit and probe < start + limit * 10:
                 window = list(range(probe, probe + limit))
                 fetched = await self.fetch_posts(channel_id, window)
                 rows.extend(r for r in fetched if r)
                 probe += limit
+            truncated = len(rows) > limit
             rows = rows[:limit]
-            next_cursor = (str(rows[-1]["message_id"] + 1)
-                           if rows else None)
+            if truncated:
+                next_cursor = str(rows[-1]["message_id"] + 1)
+            elif probe > newest:
+                next_cursor = None  # probed past the newest post: done
+            else:
+                next_cursor = str(probe)
             return {"posts": rows, "next_cursor": next_cursor}
         # latest: newest-first history walk.
         offset_id = int(cursor) if cursor else 0

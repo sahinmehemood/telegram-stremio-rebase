@@ -72,9 +72,10 @@ async def run_act(decision, *, reads, writer, dry_run=False,
             ids=item["ids"], quality=facts["quality"],
             preserve_tokens=item.get("preserve_tokens") or (),
             episode_title=episode_title, part=part,
-            year=item.get("year"))
+            year=item.get("year"), stamp=item.get("stamp"))
         ok, error, _proof = validate_rendering(
-            caption, media_type=item["media_type"], slot=slot, ids=item["ids"])
+            caption, media_type=item["media_type"], slot=slot,
+            ids=item["ids"], stamp=item.get("stamp"))
         if not ok:
             raise RenderError(error or "rendered caption failed parser-level proof")
     except RenderError as exc:
