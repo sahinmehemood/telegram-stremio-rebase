@@ -1,7 +1,9 @@
 > **This repo is a re-based fork** (upstream v5.3.5 + custom plugins), live
 > since 2026-11-30. **Read [PLUGINS.md](PLUGINS.md) first** — what happened,
 > what each plugin does, how the Library/Media Manager system works, the
-> caption rules, and the known open items. The README below is upstream's.
+> caption rules, and the known open items. **[FEATURES.md](FEATURES.md)**
+> lists everything the system provides and everything that was done to
+> build it. The README below is upstream's.
 
 <p align="center">
   <img src="https://iili.io/KhN0ztj.png" alt="Logo" width="400"/>
