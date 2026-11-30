@@ -31,6 +31,12 @@ from committed, reviewed code or written fresh against a written design.
 
 ## The plugins
 
+*Full technical detail for every plugin — every file touched, every seam,
+every lift source with hashes — is in [`docs/rebase-ledgers/`](docs/rebase-ledgers/):
+one ledger per plugin (Buffer, DL Link, Pre-Warm, Settings, Library,
+Platform, Base polish). Those ledgers are the build record Gate 6 was
+signed against. The sections below are the plain-language version.*
+
 ### 1. Streaming Buffer — `Backend/helper/stream_buffer.py`, `buffered_streamer.py`
 
 Makes streams start and seek fast. Every streaming client in the pool
