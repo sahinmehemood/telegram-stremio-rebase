@@ -180,8 +180,9 @@ async def resolve_token(user_id: int, user_name: str):
     """The user's personal API token, or None when they may not have one."""
     settings = SettingsManager.current()
     if not settings.subscription:
-        # Owner-only mode: a single personal token for the owner.
-        if user_id != Telegram.OWNER_ID:
+        # Owner-only mode: a personal token for the owner and for
+        # configured approvers (the owner's other accounts, 2026-11-30).
+        if user_id != Telegram.OWNER_ID and user_id not in (settings.approver_ids or []):
             return None
         doc = await db.add_api_token(name=user_name, user_id=user_id)
         return doc["token"] if doc else None

@@ -52,3 +52,15 @@ startup, so this list is the only place a `/dl` / `/check` menu entry survives a
 - `patches/integrate.patch`, `tools/reapply.sh` — not recreated in this phase
   (same as Phase 1).
 - No other upstream file changed by this phase.
+
+## Addendum — 2026-11-30: owner-ID misconfig + approver access (live incident fix)
+
+Live DL was silently dead for the owner: `config.env` OWNER_ID held the
+userbot's account id (@aliang3), so in owner-only mode `resolve_token`
+returned None for Yan's real account (@shinuncut) — /dl and file sends
+got total silence. Fix, deployed live 2026-11-30 14:10 IST and verified
+working by Yan:
+- config.env: OWNER_ID corrected to Yan's account; APPROVER_IDS set to
+  the second account; settings doc `approver_ids` set to match.
+- `dl_link.py` `resolve_token`: the owner-only branch now also serves
+  configured approver IDs (the owner's other accounts).
