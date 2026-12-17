@@ -194,7 +194,7 @@ async def main():
     markup = batch_kw.get("reply_markup")
     assert markup is not None and len(markup.inline_keyboard) == 1
     btn_texts = [btn.text for btn in markup.inline_keyboard[0]]
-    assert btn_texts == ["▶VLC", "☰ Eps", "↓ Save", "⚡Warm", "⇄ LAN"], btn_texts
+    assert btn_texts == ["▶VLC", "☰ Eps", "↓Save", "⚡Pre", "⇄ LAN"], btn_texts
     assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0] if btn.callback_data)
 
     # Extract batch_id from ☰ Eps URL and hit FastAPI hosted playlist & launcher routes
@@ -282,13 +282,13 @@ async def main():
     assert answers[-1][0] == "Route: TAILNET"
     assert any(b.text == "⚡ On" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Verify ☰ Eps + ▶VLC URL button presence & single-file 5-button row (▶VLC | ▶ MX | ↓ Save | ⚡Warm | ⇄ TS)
+    # Verify ☰ Eps + ▶VLC URL button presence & single-file 5-button row (▶VLC | ▶ MX | ↓Save | ⚡Pre | ⇄ TS)
     assert any(b.text == "☰ Eps" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
     assert any(b.text == "▶VLC" and "/dl/TOK111/vlc-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
     single_mk = local_download_hooks.build_single_dl_markup(
         -100999000111, 501, active_route="lan", token="TOK111", encoded="ENC_SINGLE", name="Ep1.mkv"
     )
-    assert [b.text for b in single_mk.inline_keyboard[0]] == ["▶VLC", "▶ MX", "↓ Save", "⚡Warm", "⇄ TS"]
+    assert [b.text for b in single_mk.inline_keyboard[0]] == ["▶VLC", "▶ MX", "↓Save", "⚡Pre", "⇄ TS"]
     assert any(b.text == "▶VLC" and "/dl/TOK111/vlc/" in (b.url or "") for b in single_mk.inline_keyboard[0])
     assert any(b.text == "▶ MX" and "/dl/TOK111/mx/" in (b.url or "") for b in single_mk.inline_keyboard[0])
     # Verify single-file Option 1 ⚡ Warm -> ⚡ … -> ⚡ On + silent completion + live toast
@@ -314,6 +314,82 @@ async def main():
     assert "Pre-Warm ready" in answers[-1][0]
     prewarm_hooks.clear_prewarm()
     assert prewarm_hooks.get_warm_job_toast("s:-100999000111:501") is None
+
+    # Verify live ↓Save progress (single sv + batch sb) + skipping already-saved/cached files in both Save & Prewarm!
+    import os, tempfile
+    with tempfile.TemporaryDirectory() as tmpd:
+        orig_cur = SettingsManager._current
+        SettingsManager._current = Settings({**orig_cur.to_dict(), "local_dl_dir": tmpd})
+        try:
+            ready_file = os.path.join(tmpd, "AlreadySaved.mkv")
+            with open(ready_file, "wb") as fh:
+                fh.write(b"x" * 2048)
+            await ls.upsert_doc("999:777", {
+                "chat_id": 999, "msg_id": 777, "name": "AlreadySaved.mkv", "size": 2048,
+                "file_unique_id": "UNIQ_READY", "file_path": ready_file, "status": "ready", "pinned": False,
+            })
+            await dl_link._dedupe_put("UNIQ_READY", 888, "AlreadySaved.mkv", 2048)
+            # /dl text reply message has NO media on reply_to_message, yet sv recovers UNIQ_READY from dl_link_map & skips!
+            cmd_reply_msg = _Msg(701, reply_to=_Msg(700))  # text "/dl" without doc
+            cmd_reply_msg.reply_markup = local_download_hooks.build_single_dl_markup(
+                -100999000111, 888, active_route="lan", token="TOK111", encoded="ENC_ALR", name="AlreadySaved.mkv"
+            )
+            local_download_hooks._ensure_worker = lambda: None
+            await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:sv:-100999000111:888", cmd_reply_msg))
+            assert answers[-1][0] == "💾 Already saved on storage"
+            assert any(b.text == "📌 Pin" for b in cmd_reply_msg.reply_markup.inline_keyboard[0])
+
+            # And wm on that already-saved single file skips Pre-Warm completely!
+            await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:wm:-100999000111:888", cmd_reply_msg))
+            assert "Already saved on storage" in answers[-1][0]
+
+            # Fresh single file Save shows live ↓ 0% -> ↓ 50% -> top toast -> in-place Saved card!
+            sv_msg = _Msg(702)
+            sv_msg.reply_markup = local_download_hooks.build_single_dl_markup(
+                -100999000111, 502, active_route="lan", token="TOK111", encoded="ENC_SV", name="FreshEp.mkv"
+            )
+            local_download_hooks._queue.clear()
+            local_download_hooks._queued_keys.clear()
+            await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:sv:-100999000111:502", sv_msg))
+            assert any(b.text == "↓ 0%" for b in sv_msg.reply_markup.inline_keyboard[0])
+            assert local_download_hooks._queue[-1].silent is True
+            await local_download_hooks._advance_save_job(
+                local_download_hooks._queue[-1], written=500, total_size=1000, speed_mbs=9.5, done=False
+            )
+            assert any(b.text == "↓ 50%" for b in sv_msg.reply_markup.inline_keyboard[0])
+            await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:sv:-100999000111:502", sv_msg))
+            assert "💾 Saving 50%" in answers[-1][0]
+
+            # Batch sb skips already-saved entry & tracks live ↓ 0/2 -> ↓ 1/2 -> ✓Done!
+            mix_bid = await ls.save_playlist([
+                {"chat_id": -100999000111, "msg_id": 888, "name": "AlreadySaved.mkv", "size": 2048, "file_unique_id": "UNIQ_READY", "encoded": "ENC_MIX"},
+                {"chat_id": -100999000111, "msg_id": 901, "name": "New1.mkv", "size": 1000, "file_unique_id": "UNIQ_N1", "encoded": "ENC_MIX"},
+                {"chat_id": -100999000111, "msg_id": 902, "name": "New2.mkv", "size": 1000, "file_unique_id": "UNIQ_N2", "encoded": "ENC_MIX"},
+            ])
+            local_download_hooks._queue.clear()
+            local_download_hooks._queued_keys.clear()
+            sb_msg = _Msg(703)
+            sb_msg.reply_markup = local_download_hooks.build_batch_dl_markup(mix_bid, active_route="lan", token="TOK111")
+            await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:sb:{mix_bid}", sb_msg))
+            assert len(local_download_hooks._queue) == 2
+            assert any(b.text == "↓ 0/2" for b in sb_msg.reply_markup.inline_keyboard[0])
+            await local_download_hooks._advance_save_job(local_download_hooks._queue[0], written=1000, total_size=1000, done=True)
+            assert any(b.text == "↓ 1/2" for b in sb_msg.reply_markup.inline_keyboard[0])
+            await local_download_hooks._advance_save_job(local_download_hooks._queue[1], written=1000, total_size=1000, done=True)
+            assert any(b.text == "✓Done" for b in sb_msg.reply_markup.inline_keyboard[0])
+
+            # Upfront ChunkCache hit check: DiskTier.has + ChunkCache.has_all
+            from Backend.helper import stream_buffer as sb
+            sb.refresh_policy({"buffer_enabled": True, "buffer_cache_mb": 16, "buffer_disk_cache_mb": 32, "buffer_disk_dir": tmpd})
+            c_key = sb.cache_key(12345, prewarm_hooks.pw.CHUNK_SIZE, ("chunk", 0))
+            sb.get_cache().put(c_key, b"z" * 16)
+            assert sb.get_cache().has_all([c_key]) is True
+            sb.clear_cache()
+            local_download_hooks._queue.clear()
+            local_download_hooks._queued_keys.clear()
+        finally:
+            SettingsManager._current = orig_cur
+
     assert local_download_hooks._valid_tg_button_url("http://192.168.1.50:8000/dl/a") is True
     assert local_download_hooks._valid_tg_button_url("http://localhost:8000/dl/a") is False
 

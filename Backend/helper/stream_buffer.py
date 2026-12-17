@@ -425,6 +425,13 @@ class DiskTier:
             lru = min(self._index, key=lambda n: self._index[n][1])
             self._drop(lru)
 
+    def has(self, key: CacheKey) -> bool:
+        with self._lock:
+            if self._budget <= 0:
+                return False
+            self._ensure_loaded()
+            return self._name_for(key) in self._index
+
     def get(self, key: CacheKey) -> Optional[bytes]:
         with self._lock:
             if self._budget <= 0:
@@ -546,6 +553,15 @@ class ChunkCache:
     @property
     def budget_bytes(self) -> int:
         return self._budget
+
+    def has_key(self, key: CacheKey) -> bool:
+        if key in self._entries:
+            return True
+        return self._disk is not None and self._disk.has(key)
+
+    def has_all(self, keys) -> bool:
+        keys_list = list(keys)
+        return bool(keys_list) and all(self.has_key(k) for k in keys_list)
 
     def get(self, key: CacheKey) -> Optional[bytes]:
         data = self._entries.get(key)

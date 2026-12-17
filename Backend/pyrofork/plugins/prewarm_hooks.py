@@ -171,6 +171,56 @@ def get_warm_job_toast(job_id: str) -> str | None:
     return None
 
 
+async def is_already_warmed(
+    chat_id: int,
+    msg_id: int,
+    size: int = 0,
+    *,
+    use_userbot: bool = False,
+) -> bool:
+    """Return True if every planned head+tail chunk is already present in RAM or Disk cache."""
+    policy = _policy()
+    if not policy.enabled or not sb.get_policy().enabled:
+        return False
+    try:
+        from Backend.fastapi.routes.stream_routes import (
+            _get_streamer, _get_userbot_streamer, select_best_client)
+        from Backend.pyrofork.bot import multi_clients
+
+        if use_userbot:
+            streamer = _get_userbot_streamer()
+        else:
+            if not multi_clients:
+                return False
+            streamer = _get_streamer(multi_clients[select_best_client(0)], select_best_client(0))
+        if streamer is None:
+            return False
+        fid = None
+        fcache = getattr(streamer, "_file_id_cache", None)
+        if isinstance(fcache, dict):
+            fid = fcache.get((int(chat_id), int(msg_id)))
+        if fid is None and hasattr(streamer, "get_file_properties"):
+            fid = await streamer.get_file_properties(chat_id=int(chat_id), message_id=int(msg_id))
+        media_id = getattr(fid, "media_id", None) if fid is not None else None
+        if media_id is None:
+            return False
+        fsize = int(size or getattr(fid, "file_size", 0) or 0)
+        plan = pw.warm_plan(fsize, policy)
+        if not plan:
+            return False
+        keys = [
+            sb.cache_key(media_id, pw.CHUNK_SIZE, ("chunk", (off + i * pw.CHUNK_SIZE) // pw.CHUNK_SIZE))
+            for off, count in plan
+            for i in range(count)
+        ]
+        keys = [k for k in keys if k is not None]
+        if not keys:
+            return False
+        return bool(sb.get_cache().has_all(keys))
+    except Exception:
+        return False
+
+
 async def _advance_job(item: pw.WarmItem, fetched_mb: float, *, aborted: bool = False, failed: bool = False) -> None:
     jid = getattr(item, "job_id", "") or ""
     if not jid:
@@ -398,14 +448,22 @@ async def prewarm_command(client: Client, message: Message):
         except Exception:
             pass
 
+    from Backend.helper import local_storage as ls
+
     queued_names = []
     skipped_names = []
+    saved_names = []
+    cached_names = []
     dl_id = dl_link._dl_channel_id()
     for t in targets:
         t_media = dl_link.media_of(t)
         if t_media is None:
             continue
         name, size = t_media
+        uniq = dl_link.media_unique_id(t)
+        if await ls.find_ready_any(unique_id=uniq, name=name, size=size) is not None:
+            saved_names.append(name)
+            continue
         if dl_id is not None:
             try:
                 msg_id, _pooled = await dl_link._pool_copy(client, t, dl_id)
@@ -430,6 +488,13 @@ async def prewarm_command(client: Client, message: Message):
             chat_id = int(bot_id)
             msg_id = await dl_link._resolve_userbot_msg_id(bot_id, t)
             use_userbot = True
+
+        if await ls.find_ready_any(chat_id=chat_id, msg_id=msg_id, unique_id=uniq, name=name, size=size) is not None:
+            saved_names.append(name)
+            continue
+        if await is_already_warmed(chat_id, msg_id, size, use_userbot=use_userbot):
+            cached_names.append(name)
+            continue
 
         plan = pw.warm_plan(size, policy)
         item = pw.WarmItem(
@@ -462,6 +527,18 @@ async def prewarm_command(client: Client, message: Message):
                 quote=True,
                 parse_mode=enums.ParseMode.HTML,
             )
+    elif saved_names:
+        await message.reply_text(
+            f"💾 Already saved on storage ({len(saved_names)}) — streams straight from disk.",
+            quote=True,
+            parse_mode=enums.ParseMode.HTML,
+        )
+    elif cached_names:
+        await message.reply_text(
+            f"🔥 Already warmed in cache ({len(cached_names)}).",
+            quote=True,
+            parse_mode=enums.ParseMode.HTML,
+        )
     elif skipped_names:
         await message.reply_text(
             f"Already queued or warming: <code>{escape(skipped_names[0])}</code>.",

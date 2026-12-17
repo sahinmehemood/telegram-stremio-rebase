@@ -455,18 +455,48 @@ def _chunk_blocks(header: str, blocks: list[str], footer: str = "", max_chars: i
     return res
 
 
-def _single_markup(chat_id: int, msg_id: int, route: str = "", *, token: str = "", encoded: str = "", name: str = ""):
+def _single_markup(chat_id: int, msg_id: int, route: str = "", *, saved: bool = False, warmed: bool = False, token: str = "", encoded: str = "", name: str = ""):
     try:
         from Backend.pyrofork.plugins.local_download_hooks import build_single_dl_markup
-        return build_single_dl_markup(chat_id, msg_id, active_route=route, token=token, encoded=encoded, name=name)
+        return build_single_dl_markup(
+            chat_id, msg_id, saved=saved, warmed=warmed, active_route=route,
+            token=token, encoded=encoded, name=name,
+        )
     except Exception:
         return None
 
 
-def _batch_markup(batch_id: str, route: str = "", *, token: str = ""):
+async def _single_markup_async(
+    chat_id: int, msg_id: int, route: str = "", *,
+    token: str = "", encoded: str = "", name: str = "",
+    size: int = 0, unique_id=None,
+):
+    is_saved = False
+    is_warmed = False
+    try:
+        from Backend.helper import local_storage as ls
+        if await ls.find_ready_any(chat_id=chat_id, msg_id=msg_id, unique_id=unique_id, name=name, size=size) is not None:
+            is_saved = True
+    except Exception:
+        pass
+    if not is_saved:
+        try:
+            from Backend.pyrofork.plugins import prewarm_hooks
+            use_ub = not str(chat_id).startswith("-100")
+            if await prewarm_hooks.is_already_warmed(chat_id, msg_id, size, use_userbot=use_ub):
+                is_warmed = True
+        except Exception:
+            pass
+    return _single_markup(
+        chat_id, msg_id, route=route, saved=is_saved, warmed=is_warmed,
+        token=token, encoded=encoded, name=name,
+    )
+
+
+def _batch_markup(batch_id: str, route: str = "", *, saved: bool = False, token: str = ""):
     try:
         from Backend.pyrofork.plugins.local_download_hooks import build_batch_dl_markup
-        return build_batch_dl_markup(batch_id, active_route=route, token=token)
+        return build_batch_dl_markup(batch_id, saved=saved, active_route=route, token=token)
     except Exception:
         return None
 
@@ -555,7 +585,23 @@ async def _send_batch_summary(
     footer = f"\n\n<i>{mode_note}</i>"
     messages = _chunk_blocks(header, blocks, footer)
     active_route = "lan" if force_lan else ""
-    markup = _batch_markup(batch_id, route=active_route, token=token) if batch_id else None
+    all_saved = False
+    if batch_id and playlist_items:
+        try:
+            from Backend.helper import local_storage as ls
+            all_saved = all([
+                (await ls.find_ready_any(
+                    chat_id=int(p.get("chat_id") or 0),
+                    msg_id=int(p.get("msg_id") or 0),
+                    unique_id=p.get("file_unique_id"),
+                    name=str(p.get("name") or ""),
+                    size=int(p.get("size") or 0),
+                )) is not None
+                for p in playlist_items
+            ])
+        except Exception:
+            all_saved = False
+    markup = _batch_markup(batch_id, route=active_route, saved=all_saved, token=token) if batch_id else None
     sent_ids = []
     for idx, text in enumerate(messages):
         try:
@@ -616,10 +662,11 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
             parse_mode=enums.ParseMode.HTML,
         )
         return
-    markup = _single_markup(
+    markup = await _single_markup_async(
         info["chat_id"], info["msg_id"],
         route=("lan" if force_lan else ""),
         token=token, encoded=info["encoded"], name=info["name"],
+        size=info["size"], unique_id=info.get("file_unique_id"),
     )
     await _reply_with_safe_markup(
         message,
@@ -764,9 +811,10 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     if window["held"] or window.get("flushed") or _batch_windows.get(user_id) is not window:
         return
 
-    markup = _single_markup(
+    markup = await _single_markup_async(
         info["chat_id"], info["msg_id"],
         token=token, encoded=info["encoded"], name=info["name"],
+        size=info["size"], unique_id=info.get("file_unique_id"),
     )
     if dl_id is not None:
         reply_body = _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
@@ -897,10 +945,11 @@ async def send_link(client: Client, message: Message, target: Message,
     msg_id = await _resolve_userbot_msg_id(bot_id, target)
     encoded = await encode_string(link_payload(bot_id, msg_id))
     links = _links_for(token, encoded, name, force_lan=force_lan)
-    markup = _single_markup(
+    markup = await _single_markup_async(
         int(bot_id), int(msg_id),
         route=("lan" if force_lan else ""),
         token=token, encoded=encoded, name=name,
+        size=size, unique_id=media_unique_id(target),
     )
     await _reply_with_safe_markup(
         message,
@@ -943,7 +992,10 @@ async def _send_dl_post_link(client: Client, message: Message, dl_id: int,
     await _dedupe_put(media_unique_id(message), origin_msg_id, name, size)
     encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
     links = _links_for(token, encoded, name)
-    markup = _single_markup(int(dl_id), int(origin_msg_id), token=token, encoded=encoded, name=name)
+    markup = await _single_markup_async(
+        int(dl_id), int(origin_msg_id), token=token, encoded=encoded, name=name,
+        size=size, unique_id=media_unique_id(message),
+    )
     await _reply_with_safe_markup(
         message,
         _format_pool_reply(name, size, links, already_pooled=True),

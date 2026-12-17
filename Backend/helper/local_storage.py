@@ -270,6 +270,43 @@ async def find_ready_by_unique_id(file_unique_id: str) -> Optional[dict]:
     return None
 
 
+async def find_ready_by_name_size(name: str, size: int) -> Optional[dict]:
+    coll = _coll()
+    if coll is None or not name or int(size or 0) <= 0:
+        return None
+    try:
+        doc = await coll.find_one({"name": str(name), "size": int(size), "status": "ready"})
+        if doc and _verify_disk_doc(doc):
+            return doc
+    except Exception:
+        pass
+    return None
+
+
+async def find_ready_any(
+    *,
+    chat_id: int = 0,
+    msg_id: int = 0,
+    unique_id: Optional[str] = None,
+    name: str = "",
+    size: int = 0,
+) -> Optional[dict]:
+    """Check (chat_id, msg_id), then file_unique_id, then (name, size) against verified disk files."""
+    if chat_id and msg_id:
+        doc = await get_ready_file(chat_id, msg_id)
+        if doc is not None:
+            return doc
+    if unique_id:
+        doc = await find_ready_by_unique_id(unique_id)
+        if doc is not None:
+            return doc
+    if name and int(size or 0) > 0:
+        doc = await find_ready_by_name_size(name, int(size))
+        if doc is not None:
+            return doc
+    return None
+
+
 def _verify_disk_doc(doc: dict) -> bool:
     if doc.get("status") != "ready":
         return False
