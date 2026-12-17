@@ -279,23 +279,31 @@ async def public_status():
 
 @app.get("/open/{app_name}/{media_type}/{content_id}", response_class=HTMLResponse)
 async def open_in_app(app_name: str, media_type: str, content_id: str):
+    import html as _html
+    import json as _json
+    from urllib.parse import quote as _quote
+
     stremio_type = "series" if media_type in ("series", "tv") else "movie"
-    web = f"https://web.stremio.com/#/detail/{stremio_type}/{content_id}/{content_id}"
+    safe_cid = _quote(str(content_id or ""), safe="")
+    web = f"https://web.stremio.com/#/detail/{stremio_type}/{safe_cid}/{safe_cid}"
     schemes = {
-        "nuvio": f"nuvio://meta?type={stremio_type}&id={content_id}",
-        "stremio": f"stremio:///detail/{stremio_type}/{content_id}",
+        "nuvio": f"nuvio://meta?type={stremio_type}&id={safe_cid}",
+        "stremio": f"stremio:///detail/{stremio_type}/{safe_cid}",
     }
     scheme = schemes.get(app_name, schemes["stremio"])
     label = "Nuvio" if app_name == "nuvio" else "Stremio"
+    esc_scheme = _html.escape(scheme, quote=True)
+    esc_web = _html.escape(web, quote=True)
+    js_scheme = _json.dumps(scheme)
     html = f"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Opening {label}…</title>
 <style>body{{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}}a{{color:#60a5fa}}.b{{display:inline-block;margin-top:16px;padding:12px 22px;background:#3b82f6;color:#fff;border-radius:12px;text-decoration:none;font-weight:700}}</style>
 </head><body><div><h2>Opening in {label}…</h2>
 <p>If nothing happens, use the buttons below.</p>
-<a class="b" href="{scheme}">Open {label}</a><br>
-<a class="b" style="background:#334155" href="{web}">Open Stremio Web</a></div>
-<script>setTimeout(function(){{window.location.href="{scheme}";}},200);</script>
+<a class="b" href="{esc_scheme}">Open {label}</a><br>
+<a class="b" style="background:#334155" href="{esc_web}">Open Stremio Web</a></div>
+<script>setTimeout(function(){{window.location.href={js_scheme};}},200);</script>
 </body></html>"""
     return HTMLResponse(html)
 

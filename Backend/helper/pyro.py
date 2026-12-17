@@ -323,18 +323,18 @@ async def restart_notification():
 
 #----- Bot commands (stats, log and restart moved to the web app)
 commands = [
-    BotCommand("start", "🚀 Start the bot"),
-    BotCommand("set", "🎬 Manually add IMDb metadata"),
-    BotCommand("dl", "🔗 Stream/download link for a file"),
-    BotCommand("dllist", "🗂 Browse pooled DL files"),
-    BotCommand("prewarm", "🔥 Pre-warm a file's chunks"),
-    BotCommand("download", "💾 Save full file to phone storage"),
-    BotCommand("downloads", "📂 List saved local files"),
-    BotCommand("lan", "📡 Switch Tailnet / LAN / Both"),
-    BotCommand("check", "🩺 Pre-flight check for a file's link"),
-    BotCommand("clearcache", "🧹 Clear streaming chunk cache"),
-    BotCommand("clearprewarm", "🗑 Clear pre-warm queue & data"),
-    BotCommand("cleardl", "🗑 Clear all pooled DL links"),
+    BotCommand("start", "🚀 Start bot"),
+    BotCommand("set", "🎬 Add IMDb metadata"),
+    BotCommand("dl", "🔗 Direct stream link"),
+    BotCommand("dllist", "🗂 Pooled DL files"),
+    BotCommand("prewarm", "🔥 Warm file chunks"),
+    BotCommand("download", "💾 Save to storage"),
+    BotCommand("downloads", "📂 Saved local files"),
+    BotCommand("lan", "📡 Switch LAN route"),
+    BotCommand("check", "🩺 Check file link"),
+    BotCommand("clearcache", "🧹 Clear chunk cache"),
+    BotCommand("clearprewarm", "🗑 Clear pre-warm"),
+    BotCommand("cleardl", "🗑 Clear DL links"),
 ]
 
 

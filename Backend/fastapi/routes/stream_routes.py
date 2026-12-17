@@ -389,6 +389,64 @@ async def playlist_handler(
     return PlainResponse(content=body, media_type="audio/x-mpegurl; charset=utf-8", headers=headers)
 
 
+#----- One-tap MX Player Pro launcher pages (Android intent:// bridge)
+@router.get("/dl/{token}/mx/{id}/{name}")
+async def mx_launch_handler(
+    request: Request,
+    token: str,
+    id: str,
+    name: str,
+    route: str = "",
+    token_data: dict = Depends(verify_token),
+):
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    try:
+        await decode_string(id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid stream id")
+    if ls is None:
+        raise HTTPException(status_code=503, detail="Launcher unavailable")
+    base_url = ls.resolve_request_base_url(request, SettingsManager.current(), route_override=route)
+    if not base_url:
+        base_url = str(request.base_url).rstrip("/")
+    decoded_name = unquote(name) or "video.mkv"
+    target_url = f"{base_url}/dl/{token}/{id}/{quote(decoded_name, safe='')}"
+    return PlainResponse(
+        content=ls.render_mx_launcher_html(target_url, title=decoded_name, mime_type="video/*"),
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/dl/{token}/mx-playlist/{batch_id}")
+async def mx_playlist_launch_handler(
+    request: Request,
+    token: str,
+    batch_id: str,
+    route: str = "",
+    token_data: dict = Depends(verify_token),
+):
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    if ls is None:
+        raise HTTPException(status_code=503, detail="Launcher unavailable")
+    doc = await ls.get_playlist(batch_id)
+    if not doc or not doc.get("entries"):
+        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    base_url = ls.resolve_request_base_url(request, SettingsManager.current(), route_override=route)
+    if not base_url:
+        base_url = str(request.base_url).rstrip("/")
+    qs = f"?route={quote(route, safe='')}" if route in ("lan", "tailnet") else ""
+    playlist_url = f"{base_url}/dl/{token}/playlist/{batch_id}.m3u{qs}"
+    count = len(doc["entries"])
+    return PlainResponse(
+        content=ls.render_mx_launcher_html(playlist_url, title=f"Playlist ({count} files)", mime_type="audio/x-mpegurl"),
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 #----- Entry point: decode the id and dispatch to the matching streamer
 @router.get("/dl/{token}/{id}/{name}")
 @router.head("/dl/{token}/{id}/{name}")

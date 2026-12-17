@@ -157,7 +157,7 @@ async def main():
     assert "/dl/TOK111/playlist/" in batch_text
     markup = batch_kw.get("reply_markup")
     assert markup is not None and len(markup.inline_keyboard) == 1
-    assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0])
+    assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0] if btn.callback_data)
 
     # Extract batch_id and hit FastAPI hosted playlist route with LAN vs Tailnet Host headers
     import re
@@ -208,6 +208,53 @@ async def main():
     await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{batch_id}:tailnet", batch_msg))
     assert "https://box.ts.net:8000/dl/TOK111/" in batch_msg.text
     assert answers[-1][0] == "Route: TAILNET"
+
+    # Verify ▶ MX Pro URL button presence & localhost rejection
+    assert any(b.text == "▶ MX Pro" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
+    assert local_download_hooks._valid_tg_button_url("http://192.168.1.50:8000/dl/a") is True
+    assert local_download_hooks._valid_tg_button_url("http://localhost:8000/dl/a") is False
+
+    # Verify MX Player Pro launcher routes & XSS escaping on malicious filename
+    from fastapi import HTTPException
+    from Backend.helper.encrypt import encode_string
+    enc_ok = await encode_string({"chat_id": 999000111, "msg_id": 501})
+    evil_name = "Ep01 \"><script>alert(1)</script>.mkv"
+    mx_resp = await stream_routes.mx_launch_handler(
+        req_lan, "TOK111", enc_ok, evil_name, route="lan", token_data={"is_admin": True}
+    )
+    mx_html = mx_resp.body.decode("utf-8")
+    assert mx_resp.status_code == 200
+    assert "package=com.mxtech.videoplayer.pro" in mx_html
+    assert "192.168.1.50:8000/dl/TOK111/" in mx_html
+    assert "<script>alert(1)</script>" not in mx_html
+
+    mxp_resp = await stream_routes.mx_playlist_launch_handler(
+        req_tail, "TOK111", batch_id, route="tailnet", token_data={"is_admin": True}
+    )
+    mxp_html = mxp_resp.body.decode("utf-8")
+    assert mxp_resp.status_code == 200
+    assert f"box.ts.net:8000/dl/TOK111/playlist/{batch_id}.m3u" in mxp_html
+    assert "type=audio/x-mpegurl" in mxp_html
+
+    try:
+        await stream_routes.mx_launch_handler(req_lan, "TOK111", "BAD_ENC", "a.mkv", token_data={"is_admin": True})
+        raise AssertionError("Bad ID must return 400")
+    except HTTPException as exc:
+        assert exc.status_code == 400
+
+    # Verify route preservation across Pin callback when currently toggled to LAN
+    await ls.upsert_doc("-100999000111:501", {
+        "chat_id": -100999000111, "msg_id": 501, "name": "Ep1.mkv", "size": 1000, "status": "ready", "pinned": False
+    })
+    saved_msg = _Msg(301)
+    saved_msg.reply_markup = local_download_hooks.build_saved_dl_markup(
+        -100999000111, 501, pinned=False, active_route="lan", token="TOK111", encoded=enc_ok, name="Ep1.mkv"
+    )
+    await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:pn:-100999000111:501", saved_msg))
+    _lbl, edited_mk = saved_msg.edits[-1]
+    assert any(getattr(b, "text", "") == "⇄ Tailnet" for b in edited_mk.inline_keyboard[0])
+    assert any(getattr(b, "text", "") == "📌 Pinned ✓" for b in edited_mk.inline_keyboard[0])
+    assert any(getattr(b, "text", "") == "▶ MX Pro" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
 
 asyncio.run(main())
 print("BATCH ALBUMS + M3U + INLINE CALLBACKS OK")

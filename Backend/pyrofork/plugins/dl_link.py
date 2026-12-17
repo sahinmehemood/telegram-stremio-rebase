@@ -444,20 +444,42 @@ def _chunk_blocks(header: str, blocks: list[str], footer: str = "", max_chars: i
     return res
 
 
-def _single_markup(chat_id: int, msg_id: int, route: str = ""):
+def _single_markup(chat_id: int, msg_id: int, route: str = "", *, token: str = "", encoded: str = "", name: str = ""):
     try:
         from Backend.pyrofork.plugins.local_download_hooks import build_single_dl_markup
-        return build_single_dl_markup(chat_id, msg_id, active_route=route)
+        return build_single_dl_markup(chat_id, msg_id, active_route=route, token=token, encoded=encoded, name=name)
     except Exception:
         return None
 
 
-def _batch_markup(batch_id: str, route: str = ""):
+def _batch_markup(batch_id: str, route: str = "", *, token: str = ""):
     try:
         from Backend.pyrofork.plugins.local_download_hooks import build_batch_dl_markup
-        return build_batch_dl_markup(batch_id, active_route=route)
+        return build_batch_dl_markup(batch_id, active_route=route, token=token)
     except Exception:
         return None
+
+
+async def _reply_with_safe_markup(msg: Message, text: str, markup=None) -> None:
+    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
+    if markup is not None:
+        kw["reply_markup"] = markup
+    try:
+        await msg.reply_text(text, **kw)
+    except Exception as exc:
+        if markup is not None and "BUTTON_URL_INVALID" in str(exc):
+            try:
+                from Backend.pyrofork.plugins.local_download_hooks import _strip_url_buttons
+                stripped = _strip_url_buttons(markup)
+                if stripped is not None:
+                    kw["reply_markup"] = stripped
+                else:
+                    kw.pop("reply_markup", None)
+                await msg.reply_text(text, **kw)
+                return
+            except Exception:
+                pass
+        raise
 
 
 async def _get_album_targets(client: Client, target: Message) -> list[Message]:
@@ -532,15 +554,12 @@ async def _send_batch_summary(
     footer = f"{playlist_line}\n\n<i>{mode_note}</i>"
     messages = _chunk_blocks(header, blocks, footer)
     # Use <blockquote expandable> only on actual Telegram HTML (fallback plain inside unit test if needed)
-    markup = _batch_markup(batch_id) if batch_id else None
+    markup = _batch_markup(batch_id, token=token) if batch_id else None
     for idx, text in enumerate(messages):
         if len(messages) == 1 and len(blocks) >= 3:
             text = text.replace("<blockquote>", "<blockquote expandable>", 1)
-        kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
-        if markup is not None and idx == len(messages) - 1:
-            kw["reply_markup"] = markup
         try:
-            await anchor.reply_text(text, **kw)
+            await _reply_with_safe_markup(anchor, text, markup=(markup if idx == len(messages) - 1 else None))
         except Exception as exc:
             LOGGER.warning(f"[DL] batch chunk reply failed: {exc}")
 
@@ -598,13 +617,14 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
             parse_mode=enums.ParseMode.HTML,
         )
         return
-    markup = _single_markup(info["chat_id"], info["msg_id"])
-    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
-    if markup is not None:
-        kw["reply_markup"] = markup
-    await message.reply_text(
+    markup = _single_markup(
+        info["chat_id"], info["msg_id"],
+        token=token, encoded=info["encoded"], name=info["name"],
+    )
+    await _reply_with_safe_markup(
+        message,
         _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"]),
-        **kw,
+        markup=markup,
     )
 
 
@@ -708,10 +728,10 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     task = window.get("task")
     if task is None or task.done():
         window["task"] = asyncio.create_task(_batch_timer(user_id))
-    markup = _single_markup(info["chat_id"], info["msg_id"])
-    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
-    if markup is not None:
-        kw["reply_markup"] = markup
+    markup = _single_markup(
+        info["chat_id"], info["msg_id"],
+        token=token, encoded=info["encoded"], name=info["name"],
+    )
     if dl_id is not None:
         reply_body = _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
     else:
@@ -720,7 +740,7 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
             f"{_format_links_block(info['links'])}\n\n"
             "<i>Userbot stream · keep link private</i>"
         )
-    await message.reply_text(reply_body, **kw)
+    await _reply_with_safe_markup(message, reply_body, markup=markup)
 
 
 async def _batch_timer(user_id: int) -> None:
@@ -836,16 +856,13 @@ async def send_link(client: Client, message: Message, target: Message,
     msg_id = await _resolve_userbot_msg_id(bot_id, target)
     encoded = await encode_string(link_payload(bot_id, msg_id))
     links = _links_for(token, encoded, name, force_lan=force_lan)
-    markup = _single_markup(int(bot_id), int(msg_id))
-    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
-    if markup is not None:
-        kw["reply_markup"] = markup
-
-    await message.reply_text(
+    markup = _single_markup(int(bot_id), int(msg_id), token=token, encoded=encoded, name=name)
+    await _reply_with_safe_markup(
+        message,
         f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
         f"{_format_links_block(links)}\n\n"
         "<i>Userbot stream · keep link private</i>",
-        **kw,
+        markup=markup,
     )
 
 
@@ -883,13 +900,11 @@ async def _send_dl_post_link(client: Client, message: Message, dl_id: int,
     await _dedupe_put(media_unique_id(message), origin_msg_id, name, size)
     encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
     links = _links_for(token, encoded, name)
-    markup = _single_markup(int(dl_id), int(origin_msg_id))
-    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
-    if markup is not None:
-        kw["reply_markup"] = markup
-    await message.reply_text(
+    markup = _single_markup(int(dl_id), int(origin_msg_id), token=token, encoded=encoded, name=name)
+    await _reply_with_safe_markup(
+        message,
         _format_pool_reply(name, size, links, already_pooled=True),
-        **kw,
+        markup=markup,
     )
 
 

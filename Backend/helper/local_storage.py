@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -579,3 +581,64 @@ async def clear_playlists() -> int:
         except Exception:
             pass
     return count
+
+
+# ── MX Player Pro Intent Launcher ─────────────────────────────────────────────
+
+def build_mx_intent_uri(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
+    """Build an Android intent:// URI targeting MX Player Pro cleanly."""
+    url = str(stream_url or "").strip()
+    if url.startswith("https://"):
+        scheme, rest = "https", url[8:]
+    elif url.startswith("http://"):
+        scheme, rest = "http", url[7:]
+    else:
+        return url
+    title_part = f";S.title={quote(str(title).strip(), safe='')}" if str(title or "").strip() else ""
+    safe_mime = str(mime_type or "video/*").split(";")[0].strip() or "video/*"
+    return (
+        f"intent://{rest}#Intent;"
+        f"package=com.mxtech.videoplayer.pro;"
+        f"scheme={scheme};"
+        f"type={safe_mime}"
+        f"{title_part};end"
+    )
+
+
+def render_mx_launcher_html(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
+    """Render a minimal, XSS-safe launcher page that opens Android MX Player Pro."""
+    clean_title = str(title or "Video Stream").strip() or "Video Stream"
+    intent_pro = build_mx_intent_uri(stream_url, title=clean_title, mime_type=mime_type)
+    esc_title = html.escape(clean_title, quote=True)
+    esc_intent = html.escape(intent_pro, quote=True)
+    esc_stream = html.escape(stream_url, quote=True)
+    js_intent = json.dumps(intent_pro)
+    js_stream = json.dumps(stream_url)
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{esc_title} · MX Player Pro</title>"
+        "<style>"
+        "body{font-family:system-ui,-apple-system,sans-serif;background:#0e1015;color:#e6edf3;"
+        "display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:20px}"
+        ".card{width:100%;max-width:420px;background:#161a22;border:1px solid #262e3b;border-radius:16px;"
+        "padding:22px;text-align:center}"
+        "h1{font-size:15px;font-weight:600;margin:0 0 6px;word-break:break-word;line-height:1.4}"
+        "p{font-size:12px;color:#8b949e;margin:0 0 18px}"
+        ".btn{display:block;width:100%;box-sizing:border-box;padding:12px 16px;border-radius:10px;"
+        "font-size:14px;font-weight:600;text-decoration:none;border:0;cursor:pointer;margin-top:10px}"
+        ".pri{background:#60a5fa;color:#081424}"
+        ".sec{background:#212734;color:#dce2ea;border:1px solid #2e3747}"
+        "</style></head><body><div class='card'>"
+        f"<h1>{esc_title}</h1>"
+        "<p>Launching MX Player Pro…</p>"
+        f"<a class='btn pri' href=\"{esc_intent}\">Open in MX Player Pro</a>"
+        f"<button type='button' class='btn sec' onclick='copyUrl(this)'>Copy Direct Link</button>"
+        f"<a class='btn sec' href=\"{esc_stream}\">Download / Browser</a>"
+        "</div><script>"
+        f"var _u={js_intent},_s={js_stream};"
+        "function copyUrl(btn){if(navigator.clipboard){navigator.clipboard.writeText(_s).then(function(){"
+        "if(btn)btn.textContent='Copied ✓';}).catch(function(){});}}"
+        "setTimeout(function(){try{window.location.href=_u;}catch(e){}},120);"
+        "</script></body></html>"
+    )

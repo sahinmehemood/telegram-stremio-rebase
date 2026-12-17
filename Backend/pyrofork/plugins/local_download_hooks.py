@@ -19,7 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 from html import escape
 from typing import Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiofiles
 from pyrogram import Client, enums, filters
@@ -84,6 +84,76 @@ def _build_links_for_item(token: str, encoded: str, name: str, *, force_lan: boo
     return [(label, build_link(base, token, encoded, name)) for label, base in bases if base]
 
 
+def _valid_tg_button_url(url: str) -> bool:
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    host = (urlparse(url).hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+        return False
+    return True
+
+
+def _pick_route_base(active_route: str = "") -> tuple[str, str]:
+    """Return (base_url, route_qs) matching the message's active route."""
+    settings = SettingsManager.current()
+    tail_url = str(getattr(settings, "base_url", "") or "").rstrip("/")
+    lan_url = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
+    mode = active_route or str(getattr(settings, "lan_mode", "tailnet") or "tailnet").lower()
+    if mode == "lan" and lan_url:
+        return lan_url, "lan"
+    if mode == "tailnet" and tail_url:
+        return tail_url, "tailnet"
+    if mode == "both" and lan_url and not tail_url:
+        return lan_url, "lan"
+    return (tail_url or lan_url), ""
+
+
+def _mx_pro_url(token: str, encoded: str, name: str, active_route: str = "") -> Optional[str]:
+    if not token or not encoded:
+        return None
+    base, qs_rt = _pick_route_base(active_route)
+    if not base:
+        return None
+    qs = f"?route={qs_rt}" if qs_rt else ""
+    url = f"{base}/dl/{token}/mx/{encoded}/{quote(str(name or 'video.mkv'), safe='')}{qs}"
+    return url if _valid_tg_button_url(url) else None
+
+
+def _mx_playlist_url(token: str, batch_id: str, active_route: str = "") -> Optional[str]:
+    if not token or not batch_id:
+        return None
+    base, qs_rt = _pick_route_base(active_route)
+    if not base:
+        return None
+    qs = f"?route={qs_rt}" if qs_rt else ""
+    url = f"{base}/dl/{token}/mx-playlist/{batch_id}{qs}"
+    return url if _valid_tg_button_url(url) else None
+
+
+def _current_msg_route(msg: Optional[Message]) -> str:
+    rm = getattr(msg, "reply_markup", None) if msg is not None else None
+    rows = getattr(rm, "inline_keyboard", None) or []
+    for row in rows:
+        for btn in row:
+            cd = str(getattr(btn, "callback_data", "") or "")
+            if cd.startswith(("dlact:rt:", "dlact:rb:")):
+                next_rt = cd.rsplit(":", 1)[-1]
+                # If button offers switching back to tailnet, active route is lan
+                return "lan" if next_rt == "tailnet" else "tailnet"
+    return ""
+
+
+def _strip_url_buttons(markup: Optional[InlineKeyboardMarkup]) -> Optional[InlineKeyboardMarkup]:
+    if markup is None:
+        return None
+    rows = []
+    for row in markup.inline_keyboard:
+        clean = [b for b in row if not getattr(b, "url", None)]
+        if clean:
+            rows.append(clean)
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
 def _route_toggle_meta(active_route: str = "") -> Optional[tuple[str, str]]:
     """Return (button_label, next_route) when LAN URL is configured, else None."""
     settings = SettingsManager.current()
@@ -111,10 +181,20 @@ def _links_for_route(token: str, encoded: str, name: str, route: str = "") -> Li
 
 
 def build_single_dl_markup(
-    chat_id: int, msg_id: int, *, saved: bool = False, active_route: str = ""
+    chat_id: int,
+    msg_id: int,
+    *,
+    saved: bool = False,
+    active_route: str = "",
+    token: str = "",
+    encoded: str = "",
+    name: str = "",
 ) -> Optional[InlineKeyboardMarkup]:
     settings = SettingsManager.current()
     row = []
+    mx = _mx_pro_url(token, encoded, name, active_route)
+    if mx:
+        row.append(InlineKeyboardButton("▶ MX Pro", url=mx))
     if getattr(settings, "local_dl_enabled", True):
         if saved:
             row.append(InlineKeyboardButton("✓ Saved", callback_data="dlact:noop"))
@@ -130,10 +210,17 @@ def build_single_dl_markup(
 
 
 def build_batch_dl_markup(
-    batch_id: str, *, saved: bool = False, active_route: str = ""
+    batch_id: str,
+    *,
+    saved: bool = False,
+    active_route: str = "",
+    token: str = "",
 ) -> Optional[InlineKeyboardMarkup]:
     settings = SettingsManager.current()
     row = []
+    mx = _mx_playlist_url(token, batch_id, active_route)
+    if mx:
+        row.append(InlineKeyboardButton("▶ MX Pro", url=mx))
     if getattr(settings, "local_dl_enabled", True) and batch_id:
         if saved:
             row.append(InlineKeyboardButton("✓ Queued All", callback_data="dlact:noop"))
@@ -147,14 +234,25 @@ def build_batch_dl_markup(
 
 
 def build_saved_dl_markup(
-    chat_id: int, msg_id: int, *, pinned: bool = False, active_route: str = ""
+    chat_id: int,
+    msg_id: int,
+    *,
+    pinned: bool = False,
+    active_route: str = "",
+    token: str = "",
+    encoded: str = "",
+    name: str = "",
 ) -> Optional[InlineKeyboardMarkup]:
-    row = [
+    row = []
+    mx = _mx_pro_url(token, encoded, name, active_route)
+    if mx:
+        row.append(InlineKeyboardButton("▶ MX Pro", url=mx))
+    row.append(
         InlineKeyboardButton(
             "📌 Pinned ✓" if pinned else "📌 Pin",
             callback_data=f"dlact:pn:{int(chat_id)}:{int(msg_id)}",
         )
-    ]
+    )
     rt = _route_toggle_meta(active_route)
     if rt is not None:
         lbl, next_rt = rt
@@ -453,7 +551,10 @@ async def _run_download(item: DownloadItem) -> None:
         f"{_format_links_html(links)}\n\n"
         "<i>Streaming from disk · zero Telegram fetch</i>"
     )
-    saved_markup = build_saved_dl_markup(item.chat_id, item.msg_id, pinned=False)
+    saved_markup = build_saved_dl_markup(
+        item.chat_id, item.msg_id, pinned=False,
+        token=item.token, encoded=item.encoded, name=item.name,
+    )
     edited = False
     if item.status_message is not None:
         try:
@@ -470,20 +571,35 @@ async def _run_download(item: DownloadItem) -> None:
         try:
             client = getattr(botmod, "StreamBot", None)
             if client is not None and item.reply_chat_id:
-                await client.send_message(
-                    item.reply_chat_id,
-                    saved_text,
-                    reply_to_message_id=item.reply_msg_id or None,
-                    parse_mode=enums.ParseMode.HTML,
-                    disable_web_page_preview=True,
-                    reply_markup=saved_markup,
-                )
+                try:
+                    await client.send_message(
+                        item.reply_chat_id,
+                        saved_text,
+                        reply_to_message_id=item.reply_msg_id or None,
+                        parse_mode=enums.ParseMode.HTML,
+                        disable_web_page_preview=True,
+                        reply_markup=saved_markup,
+                    )
+                except Exception:
+                    await client.send_message(
+                        item.reply_chat_id,
+                        saved_text,
+                        reply_to_message_id=item.reply_msg_id or None,
+                        parse_mode=enums.ParseMode.HTML,
+                        disable_web_page_preview=True,
+                        reply_markup=_strip_url_buttons(saved_markup),
+                    )
         except Exception:
             pass
     if item.on_ready_edit is not None:
         orig_msg, rt_hint = item.on_ready_edit
         try:
-            await orig_msg.edit_reply_markup(build_single_dl_markup(item.chat_id, item.msg_id, saved=True, active_route=rt_hint))
+            await orig_msg.edit_reply_markup(
+                build_single_dl_markup(
+                    item.chat_id, item.msg_id, saved=True, active_route=rt_hint,
+                    token=item.token, encoded=item.encoded, name=item.name,
+                )
+            )
         except Exception:
             pass
 
@@ -847,6 +963,9 @@ async def local_download_command(client: Client, message: Message):
                     int(existing.get("chat_id") or 0),
                     int(existing.get("msg_id") or 0),
                     pinned=bool(existing.get("pinned")),
+                    token=token,
+                    encoded=enc,
+                    name=name,
                 ),
             )
             return
@@ -1088,6 +1207,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
     try:
         if op == "sv" and len(parts) >= 4:
             chat_id, msg_id = int(parts[2]), int(parts[3])
+            cur_rt = _current_msg_route(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled in Settings", show_alert=True)
@@ -1102,7 +1222,10 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             if existing is not None:
                 if msg is not None:
                     try:
-                        await msg.edit_reply_markup(build_single_dl_markup(chat_id, msg_id, saved=True))
+                        await msg.edit_reply_markup(build_single_dl_markup(
+                            chat_id, msg_id, saved=True, active_route=cur_rt,
+                            token=token, encoded=encoded, name=name,
+                        ))
                     except Exception:
                         pass
                 await cq.answer("Already saved on storage")
@@ -1120,12 +1243,15 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 reply_chat_id=msg.chat.id if msg else uid,
                 reply_msg_id=msg.id if msg else 0,
                 dl_id=chat_id if not use_userbot else None,
-                on_ready_edit=(msg, "") if msg else None,
+                on_ready_edit=(msg, cur_rt) if msg else None,
             ))
             _ensure_worker()
             if msg is not None:
                 try:
-                    await msg.edit_reply_markup(build_single_dl_markup(chat_id, msg_id, saved=True))
+                    await msg.edit_reply_markup(build_single_dl_markup(
+                        chat_id, msg_id, saved=True, active_route=cur_rt,
+                        token=token, encoded=encoded, name=name,
+                    ))
                 except Exception:
                     pass
             await cq.answer(f"Queued {name}")
@@ -1157,7 +1283,10 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     f"{_format_links_html(links)}\n\n"
                     "<i>Streaming from disk · zero Telegram fetch</i>"
                 )
-                markup = build_saved_dl_markup(chat_id, msg_id, pinned=is_pinned, active_route=target_rt)
+                markup = build_saved_dl_markup(
+                    chat_id, msg_id, pinned=is_pinned, active_route=target_rt,
+                    token=token, encoded=encoded, name=name,
+                )
             else:
                 if str(chat_id).startswith("-100"):
                     new_text = dl_link._format_pool_reply(name, size, links, already_pooled=True)
@@ -1168,16 +1297,23 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                         "<i>Userbot stream · keep link private</i>"
                     )
                 is_ready = (await ls.get_ready_file(chat_id, msg_id)) is not None
-                markup = build_single_dl_markup(chat_id, msg_id, saved=is_ready, active_route=target_rt)
+                markup = build_single_dl_markup(
+                    chat_id, msg_id, saved=is_ready, active_route=target_rt,
+                    token=token, encoded=encoded, name=name,
+                )
             try:
                 await msg.edit_text(new_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True, reply_markup=markup)
             except Exception:
-                pass
+                try:
+                    await msg.edit_text(new_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True, reply_markup=_strip_url_buttons(markup))
+                except Exception:
+                    pass
             await cq.answer(f"Route: {target_rt.upper()}")
             return
 
         if op == "pn" and len(parts) >= 4 and msg is not None:
             chat_id, msg_id = int(parts[2]), int(parts[3])
+            cur_rt = _current_msg_route(msg)
             key = ls.make_key(chat_id, msg_id)
             doc = await ls.get_doc(key)
             if doc is None:
@@ -1185,8 +1321,12 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 return
             want = not bool(doc.get("pinned"))
             await ls.set_pinned(key, want)
+            name, _sz, _m, _u, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
             try:
-                await msg.edit_reply_markup(build_saved_dl_markup(chat_id, msg_id, pinned=want))
+                await msg.edit_reply_markup(build_saved_dl_markup(
+                    chat_id, msg_id, pinned=want, active_route=cur_rt,
+                    token=token, encoded=encoded, name=doc.get("name") or name,
+                ))
             except Exception:
                 pass
             await cq.answer("📌 Pinned" if want else "Unpinned")
@@ -1194,6 +1334,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
 
         if op == "sb" and len(parts) >= 3:
             batch_id = parts[2]
+            cur_rt = _current_msg_route(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled", show_alert=True)
@@ -1233,7 +1374,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 _ensure_worker()
             if msg is not None:
                 try:
-                    await msg.edit_reply_markup(build_batch_dl_markup(batch_id, saved=True))
+                    await msg.edit_reply_markup(build_batch_dl_markup(batch_id, saved=True, active_route=cur_rt, token=token))
                 except Exception:
                     pass
             await cq.answer(f"Queued {queued_n} file(s)" if queued_n else "All files already saved/queued")
@@ -1258,15 +1399,22 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             )
             p_url = f"{p_base}/dl/{token}/playlist/{batch_id}.m3u?route={target_rt}"
             footer = f"\n\n🎵 <b>MX Player Playlist URL ({escape(target_rt.upper())})</b>\n<code>{escape(p_url)}</code>"
-            msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, footer)
+            msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, footer, max_chars=3800)
+            b_markup = build_batch_dl_markup(batch_id, active_route=target_rt, token=token)
             try:
                 text = msgs[0].replace("<blockquote>", "<blockquote expandable>", 1) if len(blocks) >= 3 else msgs[0]
                 await msg.edit_text(
                     text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
-                    reply_markup=build_batch_dl_markup(batch_id, active_route=target_rt),
+                    reply_markup=b_markup,
                 )
             except Exception:
-                pass
+                try:
+                    await msg.edit_text(
+                        text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                        reply_markup=_strip_url_buttons(b_markup),
+                    )
+                except Exception:
+                    pass
             await cq.answer(f"Route: {target_rt.upper()}")
             return
 
