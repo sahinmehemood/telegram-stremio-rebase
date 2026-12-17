@@ -33,7 +33,9 @@ _cancel_current = False
 _current_item = None
 _warmed_keys: set = set()
 _MAX_TRACKED_KEYS = 8192
+_MAX_JOBS = 128
 _clear_generation = 0
+_PREWARM_JOBS: dict[str, dict] = {}
 STATS = {"last_warm_ts": 0.0, "warms_completed": 0}
 
 
@@ -42,6 +44,7 @@ def clear_prewarm() -> dict:
     global _cancel_current, _clear_generation
     _clear_generation += 1
     _cancel_current = True
+    _PREWARM_JOBS.clear()
     dropped = _planner.reset()
     STATS["last_warm_ts"] = 0.0
     STATS["warms_completed"] = 0
@@ -102,6 +105,7 @@ async def _worker() -> None:
             await _run_warm(item)
         except Exception as e:
             _planner.complete(item, 0.0)
+            await _advance_job(item, 0.0, failed=True)
             LOGGER.warning(f"[PREWARM] warm failed for {item.chat_id}/{item.msg_id}: {e}")
         finally:
             _current_item = None
@@ -125,12 +129,82 @@ async def _notify_dm(item: pw.WarmItem, text: str) -> None:
         pass
 
 
+def register_warm_job(job_id: str, total: int, on_progress=None) -> dict:
+    """Create/reset a tracked inline prewarm job (Option 1: live button + toast, no DM spam)."""
+    while len(_PREWARM_JOBS) >= _MAX_JOBS:
+        oldest = next(iter(_PREWARM_JOBS))
+        _PREWARM_JOBS.pop(oldest, None)
+    job = {
+        "job_id": job_id,
+        "gen": _clear_generation,
+        "total": max(1, int(total or 1)),
+        "done": 0,
+        "fetched_mb": 0.0,
+        "state": "warming",
+        "last_edit_ts": 0.0,
+        "on_progress": on_progress,
+    }
+    _PREWARM_JOBS[job_id] = job
+    return job
+
+
+def finalize_warm_job_total(job_id: str, queued_total: int) -> None:
+    """Set exact queued count for a registered job, or drop it if nothing was queued."""
+    if queued_total <= 0:
+        _PREWARM_JOBS.pop(job_id, None)
+        return
+    job = _PREWARM_JOBS.get(job_id)
+    if job is not None:
+        job["total"] = int(queued_total)
+
+
+def get_warm_job_toast(job_id: str) -> str | None:
+    """Return a concise live toast if a job for this button is active or ready in this gen."""
+    job = _PREWARM_JOBS.get(job_id)
+    if not job or job.get("gen") != _clear_generation:
+        return None
+    done, total, mb = job["done"], job["total"], job["fetched_mb"]
+    if job.get("state") == "warming":
+        return f"⏳ Warming {done}/{total} ({mb:.0f} MiB)…" if total > 1 else "⏳ Warming in background…"
+    if job.get("state") == "ready":
+        return f"🔥 Ready · {done}/{total} warmed ({mb:.0f} MiB)" if total > 1 else f"🔥 Pre-Warm ready ({mb:.1f} MiB)"
+    return None
+
+
+async def _advance_job(item: pw.WarmItem, fetched_mb: float, *, aborted: bool = False, failed: bool = False) -> None:
+    jid = getattr(item, "job_id", "") or ""
+    if not jid:
+        return
+    job = _PREWARM_JOBS.get(jid)
+    if not job or job.get("gen") != _clear_generation:
+        return
+    if aborted:
+        job["state"] = "stopped"
+    else:
+        job["done"] = min(job["total"], job["done"] + 1)
+        job["fetched_mb"] += max(0.0, float(fetched_mb or 0.0))
+        if job["done"] >= job["total"]:
+            job["state"] = "ready"
+    now = time.time()
+    finished = job["state"] in ("ready", "stopped")
+    if not finished and (now - job["last_edit_ts"]) < 3.0:
+        return
+    job["last_edit_ts"] = now
+    cb = job.get("on_progress")
+    if cb is not None:
+        try:
+            await cb(dict(job))
+        except Exception:
+            pass
+
+
 async def _run_warm(item: pw.WarmItem) -> None:
     start_gen = _clear_generation
     policy = _policy()
     if not policy.enabled or not sb.get_policy().enabled or _cancel_current:
         if start_gen == _clear_generation:
             _planner.complete(item, 0.0)
+            await _advance_job(item, 0.0, aborted=True)
         return
     if _real_stream_active():
         if start_gen == _clear_generation:
@@ -144,22 +218,26 @@ async def _run_warm(item: pw.WarmItem) -> None:
         return
     _planner.complete(item, fetched_mb)
     if aborted:
-        await _notify_dm(
-            item,
-            f"⏸ <b>Pre-Warm stopped</b> — <code>{escape(item.name or 'file')}</code> "
-            f"({fetched_mb:.1f} MiB)",
-        )
+        await _advance_job(item, fetched_mb, aborted=True)
+        if not getattr(item, "silent", False):
+            await _notify_dm(
+                item,
+                f"⏸ <b>Pre-Warm stopped</b> — <code>{escape(item.name or 'file')}</code> "
+                f"({fetched_mb:.1f} MiB)",
+            )
         return
     STATS["last_warm_ts"] = time.time()
     STATS["warms_completed"] += 1
     LOGGER.info(
         f"[PREWARM] warmed {item.chat_id}/{item.msg_id} ({fetched_mb:.1f} MiB)"
     )
-    await _notify_dm(
-        item,
-        f"🔥 <b>Pre-Warm ready</b> — <code>{escape(item.name or 'file')}</code> "
-        f"({fetched_mb:.1f} MiB · {policy.head_mb}/{policy.tail_mb} MB)",
-    )
+    await _advance_job(item, fetched_mb, aborted=False)
+    if not getattr(item, "silent", False):
+        await _notify_dm(
+            item,
+            f"🔥 <b>Pre-Warm ready</b> — <code>{escape(item.name or 'file')}</code> "
+            f"({fetched_mb:.1f} MiB · {policy.head_mb}/{policy.tail_mb} MB)",
+        )
 
 
 async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tuple[float, bool]:
@@ -401,6 +479,8 @@ def enqueue_prewarm_direct(
     use_userbot: bool = False,
     reply_chat_id: int = 0,
     reply_msg_id: int = 0,
+    silent: bool = False,
+    job_id: str = "",
 ) -> tuple[bool, str]:
     """Trigger head+tail prewarm by resolved (chat_id, msg_id) from inline callback."""
     policy = _policy()
@@ -418,6 +498,8 @@ def enqueue_prewarm_direct(
         use_userbot=bool(use_userbot),
         reply_chat_id=int(reply_chat_id or 0),
         reply_msg_id=int(reply_msg_id or 0),
+        silent=bool(silent),
+        job_id=str(job_id or ""),
     )
     if _planner.offer(item, policy, date.today()):
         _ensure_worker()

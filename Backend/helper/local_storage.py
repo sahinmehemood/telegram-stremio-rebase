@@ -775,11 +775,12 @@ def render_vlc_launcher_html(
     episodes_url: str = "",
 ) -> str:
     """Render a minimal, XSS-safe launcher page that opens VLC for Android."""
+    is_pl = "mpegurl" in str(mime_type or "").lower() or str(stream_url or "").lower().endswith(".m3u")
     return _render_app_launcher_html(
         stream_url, app_name="VLC", package="org.videolan.vlc",
         title=title, mime_type=mime_type,
         alt_url=episodes_url, alt_label="Open Episodes Page" if episodes_url else "",
-        copy_label="Copy .m3u URL",
+        copy_label="Copy .m3u URL" if is_pl else "Copy Direct Link",
     )
 
 

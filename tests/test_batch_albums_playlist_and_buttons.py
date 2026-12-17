@@ -248,11 +248,11 @@ async def main():
     batch_msg.text = batch_text
     batch_msg.reply_markup = markup
 
-    # Tap ⚡ Warm (dlact:wb) -> queues all 5 episodes for Pre-Warm and flips button to ⚡ On
+    # Tap ⚡ Warm (dlact:wb) -> Option 1 live progress: button starts ⚡ 0/5, toast shows Warming, zero DM spam!
     prewarm_calls = []
     orig_enq = prewarm_hooks.enqueue_prewarm_direct
     def _fake_enq(cid, mid, nm, sz, **kw):
-        prewarm_calls.append((cid, mid, nm))
+        prewarm_calls.append((cid, mid, nm, kw))
         return True, "Queued Pre-Warm"
     prewarm_hooks.enqueue_prewarm_direct = _fake_enq
     try:
@@ -260,8 +260,19 @@ async def main():
     finally:
         prewarm_hooks.enqueue_prewarm_direct = orig_enq
     assert len(prewarm_calls) == 5, prewarm_calls
-    assert answers[-1][0] == "Queued Pre-Warm for 5 file(s)"
+    assert all(pc[3].get("silent") is True and pc[3].get("job_id") == f"b:{batch_id}" for pc in prewarm_calls)
+    assert answers[-1][0] == "🔥 Warming 5 file(s)…"
+    assert any(b.text == "⚡ 0/5" for b in batch_msg.reply_markup.inline_keyboard[0])
+
+    # Re-tapping during warm shows live progress toast; completing updates button to ⚡ On!
+    await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:wb:{batch_id}", batch_msg))
+    assert "⏳ Warming 0/5" in answers[-1][0]
+    for idx_w in range(5):
+        w_item = prewarm_hooks.pw.WarmItem(chat_id=-100999000111, msg_id=501 + idx_w, size=1000, est_mb=32.0, silent=True, job_id=f"b:{batch_id}")
+        await prewarm_hooks._advance_job(w_item, 32.0, aborted=False)
     assert any(b.text == "⚡ On" for b in batch_msg.reply_markup.inline_keyboard[0])
+    await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:wb:{batch_id}", batch_msg))
+    assert "🔥 Ready · 5/5 warmed" in answers[-1][0]
 
     # Tap ⇄ Tailnet/LAN (dlact:rb) -> updates links, compact route button (⇄ TS), & preserves ⚡ On state!
     await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{batch_id}:tailnet", batch_msg))
@@ -270,9 +281,38 @@ async def main():
     assert answers[-1][0] == "Route: TAILNET"
     assert any(b.text == "⚡ On" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Verify ☰ Eps + ▶ VLC URL button presence & localhost rejection
+    # Verify ☰ Eps + ▶ VLC URL button presence & single-file 5-button row (▶ VLC | ▶ MX | ↓ Save | ⚡ Warm | ⇄ TS)
     assert any(b.text == "☰ Eps" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
     assert any(b.text == "▶ VLC" and "/dl/TOK111/vlc-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
+    single_mk = local_download_hooks.build_single_dl_markup(
+        -100999000111, 501, active_route="lan", token="TOK111", encoded="ENC_SINGLE", name="Ep1.mkv"
+    )
+    assert [b.text for b in single_mk.inline_keyboard[0]] == ["▶ VLC", "▶ MX", "↓ Save", "⚡ Warm", "⇄ TS"]
+    assert any(b.text == "▶ VLC" and "/dl/TOK111/vlc/" in (b.url or "") for b in single_mk.inline_keyboard[0])
+    assert any(b.text == "▶ MX" and "/dl/TOK111/mx/" in (b.url or "") for b in single_mk.inline_keyboard[0])
+    # Verify single-file Option 1 ⚡ Warm -> ⚡ … -> ⚡ On + silent completion + live toast
+    s_warm_msg = _Msg(299)
+    s_warm_msg.reply_markup = single_mk
+    orig_enq2 = prewarm_hooks.enqueue_prewarm_direct
+    s_calls = []
+    def _fake_s_enq(cid, mid, nm, sz, **kw):
+        s_calls.append(kw)
+        return True, "Queued Pre-Warm (24/8 MB)"
+    prewarm_hooks.enqueue_prewarm_direct = _fake_s_enq
+    try:
+        await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:wm:-100999000111:501", s_warm_msg))
+    finally:
+        prewarm_hooks.enqueue_prewarm_direct = orig_enq2
+    assert s_calls and s_calls[0].get("silent") is True and s_calls[0].get("job_id") == "s:-100999000111:501"
+    assert any(b.text == "⚡ …" for b in s_warm_msg.reply_markup.inline_keyboard[0])
+    await prewarm_hooks._advance_job(
+        prewarm_hooks.pw.WarmItem(-100999000111, 501, 1000, 32.0, silent=True, job_id="s:-100999000111:501"), 32.0
+    )
+    assert any(b.text == "⚡ On" for b in s_warm_msg.reply_markup.inline_keyboard[0])
+    await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:wm:-100999000111:501", s_warm_msg))
+    assert "Pre-Warm ready" in answers[-1][0]
+    prewarm_hooks.clear_prewarm()
+    assert prewarm_hooks.get_warm_job_toast("s:-100999000111:501") is None
     assert local_download_hooks._valid_tg_button_url("http://192.168.1.50:8000/dl/a") is True
     assert local_download_hooks._valid_tg_button_url("http://localhost:8000/dl/a") is False
 
@@ -289,6 +329,15 @@ async def main():
     assert "package=com.mxtech.videoplayer.pro" in mx_html
     assert "192.168.1.50:8000/dl/TOK111/" in mx_html
     assert "<script>alert(1)</script>" not in mx_html
+
+    # Single-file VLC launcher route (/dl/{token}/vlc/{id}/{name})
+    vlc_single_resp = await stream_routes.vlc_launch_handler(
+        req_lan, "TOK111", enc_ok, "Ep01.mkv", route="lan", token_data={"is_admin": True}
+    )
+    vlc_single_html = vlc_single_resp.body.decode("utf-8")
+    assert vlc_single_resp.status_code == 200
+    assert "package=org.videolan.vlc" in vlc_single_html
+    assert "Copy Direct Link" in vlc_single_html
 
     mxp_resp = await stream_routes.mx_playlist_launch_handler(
         req_tail, "TOK111", batch_id, route="tailnet", token_data={"is_admin": True}
@@ -349,9 +398,10 @@ async def main():
     )
     await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:pn:-100999000111:501", saved_msg))
     _lbl, edited_mk = saved_msg.edits[-1]
-    assert any(getattr(b, "text", "") == "⇄ Tailnet" for b in edited_mk.inline_keyboard[0])
+    assert any(getattr(b, "text", "") == "⇄ TS" for b in edited_mk.inline_keyboard[0])
     assert any(getattr(b, "text", "") == "📌 Pinned ✓" for b in edited_mk.inline_keyboard[0])
-    assert any(getattr(b, "text", "") == "▶ MX Pro" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
+    assert any(getattr(b, "text", "") == "▶ MX" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
+    assert any(getattr(b, "text", "") == "▶ VLC" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
 
     # Verify multi-chunk (1/2 + 2/2) batch route switch edits EVERY chunk cleanly!
     big_anchor = _Msg(400)

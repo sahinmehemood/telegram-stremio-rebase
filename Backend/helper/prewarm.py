@@ -102,6 +102,8 @@ class WarmItem:
     use_userbot: bool = False
     reply_chat_id: int = 0
     reply_msg_id: int = 0
+    silent: bool = False
+    job_id: str = ""
 
     @property
     def key(self) -> Tuple[int, int]:

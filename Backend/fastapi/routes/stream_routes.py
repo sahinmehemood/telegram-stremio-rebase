@@ -389,16 +389,17 @@ async def playlist_handler(
     return PlainResponse(content=body, media_type="audio/x-mpegurl; charset=utf-8", headers=headers)
 
 
-#----- One-tap MX Player Pro launcher pages (Android intent:// bridge)
-@router.get("/dl/{token}/mx/{id}/{name}")
-async def mx_launch_handler(
+#----- One-tap MX Player Pro & VLC launcher pages (Android intent:// bridge)
+async def _single_player_launch_response(
     request: Request,
     token: str,
     id: str,
     name: str,
-    route: str = "",
-    token_data: dict = Depends(verify_token),
-):
+    route: str,
+    token_data: dict,
+    *,
+    player: str,
+) -> PlainResponse:
     if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
         raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
     try:
@@ -412,10 +413,43 @@ async def mx_launch_handler(
         base_url = str(request.base_url).rstrip("/")
     decoded_name = unquote(name) or "video.mkv"
     target_url = f"{base_url}/dl/{token}/{id}/{quote(decoded_name, safe='')}"
+    html_body = (
+        ls.render_vlc_launcher_html(target_url, title=decoded_name, mime_type="video/*")
+        if player == "vlc"
+        else ls.render_mx_launcher_html(target_url, title=decoded_name, mime_type="video/*")
+    )
     return PlainResponse(
-        content=ls.render_mx_launcher_html(target_url, title=decoded_name, mime_type="video/*"),
+        content=html_body,
         media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/dl/{token}/mx/{id}/{name}")
+async def mx_launch_handler(
+    request: Request,
+    token: str,
+    id: str,
+    name: str,
+    route: str = "",
+    token_data: dict = Depends(verify_token),
+):
+    return await _single_player_launch_response(
+        request, token, id, name, route, token_data, player="mx",
+    )
+
+
+@router.get("/dl/{token}/vlc/{id}/{name}")
+async def vlc_launch_handler(
+    request: Request,
+    token: str,
+    id: str,
+    name: str,
+    route: str = "",
+    token_data: dict = Depends(verify_token),
+):
+    return await _single_player_launch_response(
+        request, token, id, name, route, token_data, player="vlc",
     )
 
 

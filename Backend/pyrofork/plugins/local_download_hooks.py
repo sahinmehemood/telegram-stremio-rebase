@@ -108,15 +108,23 @@ def _pick_route_base(active_route: str = "") -> tuple[str, str]:
     return (tail_url or lan_url), ""
 
 
-def _mx_pro_url(token: str, encoded: str, name: str, active_route: str = "") -> Optional[str]:
+def _single_launcher_url(token: str, encoded: str, name: str, kind: str, active_route: str = "") -> Optional[str]:
     if not token or not encoded:
         return None
     base, qs_rt = _pick_route_base(active_route)
     if not base:
         return None
     qs = f"?route={qs_rt}" if qs_rt else ""
-    url = f"{base}/dl/{token}/mx/{encoded}/{quote(str(name or 'video.mkv'), safe='')}{qs}"
+    url = f"{base}/dl/{token}/{kind}/{encoded}/{quote(str(name or 'video.mkv'), safe='')}{qs}"
     return url if _valid_tg_button_url(url) else None
+
+
+def _mx_pro_url(token: str, encoded: str, name: str, active_route: str = "") -> Optional[str]:
+    return _single_launcher_url(token, encoded, name, "mx", active_route)
+
+
+def _vlc_single_url(token: str, encoded: str, name: str, active_route: str = "") -> Optional[str]:
+    return _single_launcher_url(token, encoded, name, "vlc", active_route)
 
 
 def _batch_launcher_url(token: str, batch_id: str, kind: str, active_route: str = "") -> Optional[str]:
@@ -138,21 +146,26 @@ def _vlc_playlist_url(token: str, batch_id: str, active_route: str = "") -> Opti
     return _batch_launcher_url(token, batch_id, "vlc-playlist", active_route)
 
 
-def _current_batch_states(msg: Optional[Message]) -> tuple[bool, bool]:
-    """Read (saved, warmed) states from an existing batch inline keyboard."""
+def _current_msg_states(msg: Optional[Message]) -> tuple[bool, str]:
+    """Read (saved, warm_label) from an existing single or batch inline keyboard."""
     rm = getattr(msg, "reply_markup", None) if msg is not None else None
     rows = getattr(rm, "inline_keyboard", None) or []
     saved = False
-    warmed = False
+    warm_label = ""
     for row in rows:
         for btn in row:
             txt = str(getattr(btn, "text", "") or "")
             cd = str(getattr(btn, "callback_data", "") or "")
             if txt.startswith("✓ Saved") or txt.startswith("✓ Queued"):
                 saved = True
-            if txt.startswith(("✓ Warm", "⚡ On")) or (cd.startswith("dlact:wb:") and ("Warm" in txt or "On" in txt)):
-                warmed = True
-    return saved, warmed
+            if cd.startswith(("dlact:wm:", "dlact:wb:")) and txt != "⚡ Warm":
+                warm_label = txt
+    return saved, warm_label
+
+
+def _current_batch_states(msg: Optional[Message]) -> tuple[bool, bool]:
+    saved, warm_label = _current_msg_states(msg)
+    return saved, bool(warm_label)
 
 
 def _current_msg_route(msg: Optional[Message]) -> str:
@@ -210,6 +223,8 @@ def build_single_dl_markup(
     msg_id: int,
     *,
     saved: bool = False,
+    warmed: bool = False,
+    warm_label: str = "",
     active_route: str = "",
     token: str = "",
     encoded: str = "",
@@ -217,17 +232,21 @@ def build_single_dl_markup(
 ) -> Optional[InlineKeyboardMarkup]:
     settings = SettingsManager.current()
     row = []
+    vlc = _vlc_single_url(token, encoded, name, active_route)
+    if vlc:
+        row.append(InlineKeyboardButton("▶ VLC", url=vlc))
     mx = _mx_pro_url(token, encoded, name, active_route)
     if mx:
-        row.append(InlineKeyboardButton("▶ MX Pro", url=mx))
+        row.append(InlineKeyboardButton("▶ MX", url=mx))
     if getattr(settings, "local_dl_enabled", True):
         if saved:
             row.append(InlineKeyboardButton("✓ Saved", callback_data="dlact:noop"))
         else:
             row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sv:{int(chat_id)}:{int(msg_id)}"))
     if getattr(settings, "prewarm_enabled", False):
-        row.append(InlineKeyboardButton("⚡ Warm", callback_data=f"dlact:wm:{int(chat_id)}:{int(msg_id)}"))
-    rt = _route_toggle_meta(active_route)
+        lbl = warm_label or ("⚡ On" if warmed else "⚡ Warm")
+        row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wm:{int(chat_id)}:{int(msg_id)}"))
+    rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None:
         lbl, next_rt = rt
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:rt:{int(chat_id)}:{int(msg_id)}:{next_rt}"))
@@ -239,6 +258,7 @@ def build_batch_dl_markup(
     *,
     saved: bool = False,
     warmed: bool = False,
+    warm_label: str = "",
     active_route: str = "",
     token: str = "",
 ) -> Optional[InlineKeyboardMarkup]:
@@ -256,7 +276,7 @@ def build_batch_dl_markup(
         else:
             row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sb:{batch_id}"))
     if getattr(settings, "prewarm_enabled", False) and batch_id:
-        lbl = "⚡ On" if warmed else "⚡ Warm"
+        lbl = warm_label or ("⚡ On" if warmed else "⚡ Warm")
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wb:{batch_id}"))
     rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None and batch_id:
@@ -276,16 +296,19 @@ def build_saved_dl_markup(
     name: str = "",
 ) -> Optional[InlineKeyboardMarkup]:
     row = []
+    vlc = _vlc_single_url(token, encoded, name, active_route)
+    if vlc:
+        row.append(InlineKeyboardButton("▶ VLC", url=vlc))
     mx = _mx_pro_url(token, encoded, name, active_route)
     if mx:
-        row.append(InlineKeyboardButton("▶ MX Pro", url=mx))
+        row.append(InlineKeyboardButton("▶ MX", url=mx))
     row.append(
         InlineKeyboardButton(
             "📌 Pinned ✓" if pinned else "📌 Pin",
             callback_data=f"dlact:pn:{int(chat_id)}:{int(msg_id)}",
         )
     )
-    rt = _route_toggle_meta(active_route)
+    rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None:
         lbl, next_rt = rt
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:rt:{int(chat_id)}:{int(msg_id)}:{next_rt}"))
@@ -1240,6 +1263,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
         if op == "sv" and len(parts) >= 4:
             chat_id, msg_id = int(parts[2]), int(parts[3])
             cur_rt = _current_msg_route(msg)
+            _cur_s, cur_warm_label = _current_msg_states(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled in Settings", show_alert=True)
@@ -1255,7 +1279,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 if msg is not None:
                     try:
                         await msg.edit_reply_markup(build_single_dl_markup(
-                            chat_id, msg_id, saved=True, active_route=cur_rt,
+                            chat_id, msg_id, saved=True, warm_label=cur_warm_label, active_route=cur_rt,
                             token=token, encoded=encoded, name=name,
                         ))
                     except Exception:
@@ -1281,7 +1305,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             if msg is not None:
                 try:
                     await msg.edit_reply_markup(build_single_dl_markup(
-                        chat_id, msg_id, saved=True, active_route=cur_rt,
+                        chat_id, msg_id, saved=True, warm_label=cur_warm_label, active_route=cur_rt,
                         token=token, encoded=encoded, name=name,
                     ))
                 except Exception:
@@ -1291,18 +1315,58 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
 
         if op == "wm" and len(parts) >= 4:
             chat_id, msg_id = int(parts[2]), int(parts[3])
-            name, size, _m, _u, _e = await _resolve_callback_media(cq, chat_id, msg_id)
+            job_id = f"s:{chat_id}:{msg_id}"
+            get_toast = getattr(prewarm_hooks, "get_warm_job_toast", None)
+            existing_toast = get_toast(job_id) if get_toast is not None else None
+            if existing_toast:
+                await cq.answer(existing_toast)
+                return
+            cur_rt = _current_msg_route(msg)
+            cur_saved, _ = _current_msg_states(msg)
+            name, size, _m, _u, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
+
+            async def _on_single_warm(job: dict) -> None:
+                if msg is None:
+                    return
+                live_s, _ = _current_msg_states(msg)
+                live_rt = _current_msg_route(msg)
+                lbl = "⚡ On" if job.get("state") == "ready" else ("⚡ Warm" if job.get("state") == "stopped" else "⚡ …")
+                try:
+                    await msg.edit_reply_markup(build_single_dl_markup(
+                        chat_id, msg_id, saved=(live_s or cur_saved), warm_label=lbl,
+                        active_route=(live_rt or cur_rt), token=token, encoded=encoded, name=name,
+                    ))
+                except Exception:
+                    pass
+
+            reg_fn = getattr(prewarm_hooks, "register_warm_job", None)
+            if reg_fn is not None:
+                reg_fn(job_id, 1, on_progress=_on_single_warm)
             ok, note = prewarm_hooks.enqueue_prewarm_direct(
                 chat_id, msg_id, name, size,
                 use_userbot=not str(chat_id).startswith("-100"),
                 reply_chat_id=msg.chat.id if msg else uid,
                 reply_msg_id=msg.id if msg else 0,
+                silent=True,
+                job_id=job_id,
             )
+            fin_fn = getattr(prewarm_hooks, "finalize_warm_job_total", None)
+            if fin_fn is not None:
+                fin_fn(job_id, 1 if ok else 0)
+            if ok and msg is not None:
+                try:
+                    await msg.edit_reply_markup(build_single_dl_markup(
+                        chat_id, msg_id, saved=cur_saved, warm_label="⚡ …",
+                        active_route=cur_rt, token=token, encoded=encoded, name=name,
+                    ))
+                except Exception:
+                    pass
             await cq.answer(note, show_alert=not ok)
             return
 
         if op == "rt" and len(parts) >= 5 and msg is not None:
             chat_id, msg_id, target_rt = int(parts[2]), int(parts[3]), parts[4]
+            _cur_s, cur_warm_label = _current_msg_states(msg)
             name, size, _m, _u, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
             links = _links_for_route(token, encoded, name, route=target_rt)
             cur_text = getattr(msg, "text", "") or ""
@@ -1330,7 +1394,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     )
                 is_ready = (await ls.get_ready_file(chat_id, msg_id)) is not None
                 markup = build_single_dl_markup(
-                    chat_id, msg_id, saved=is_ready, active_route=target_rt,
+                    chat_id, msg_id, saved=is_ready, warm_label=cur_warm_label, active_route=target_rt,
                     token=token, encoded=encoded, name=name,
                 )
             try:
@@ -1367,7 +1431,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
         if op == "sb" and len(parts) >= 3:
             batch_id = parts[2]
             cur_rt = _current_msg_route(msg)
-            _cur_saved, cur_warmed = _current_batch_states(msg)
+            _cur_saved, cur_warm_label = _current_msg_states(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled", show_alert=True)
@@ -1408,7 +1472,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             if msg is not None:
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
-                        batch_id, saved=True, warmed=cur_warmed, active_route=cur_rt, token=token,
+                        batch_id, saved=True, warm_label=cur_warm_label, active_route=cur_rt, token=token,
                     ))
                 except Exception:
                     pass
@@ -1417,20 +1481,43 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
 
         if op == "wb" and len(parts) >= 3:
             batch_id = parts[2]
+            job_id = f"b:{batch_id}"
+            get_toast = getattr(prewarm_hooks, "get_warm_job_toast", None)
+            existing_toast = get_toast(job_id) if get_toast is not None else None
+            if existing_toast:
+                await cq.answer(existing_toast)
+                return
             cur_rt = _current_msg_route(msg)
-            cur_saved, _cur_warmed = _current_batch_states(msg)
+            cur_saved, _ = _current_msg_states(msg)
             doc = await ls.get_playlist(batch_id)
             if not doc or not doc.get("entries"):
                 await cq.answer("Batch expired", show_alert=True)
                 return
+
+            async def _on_batch_warm(job: dict) -> None:
+                if msg is None:
+                    return
+                live_s, _ = _current_msg_states(msg)
+                live_rt = _current_msg_route(msg)
+                st = job.get("state")
+                lbl = "⚡ On" if st == "ready" else ("⚡ Warm" if st == "stopped" else f"⚡ {job['done']}/{job['total']}")
+                try:
+                    await msg.edit_reply_markup(build_batch_dl_markup(
+                        batch_id, saved=(live_s or cur_saved), warm_label=lbl,
+                        active_route=(live_rt or cur_rt), token=token,
+                    ))
+                except Exception:
+                    pass
+
+            valid_entries = [e for e in doc["entries"] if int(e.get("chat_id") or 0) and int(e.get("msg_id") or 0)]
+            reg_fn = getattr(prewarm_hooks, "register_warm_job", None)
+            if reg_fn is not None and valid_entries:
+                reg_fn(job_id, len(valid_entries), on_progress=_on_batch_warm)
+
             queued_n = 0
-            valid_entries = 0
-            for ent in doc["entries"]:
+            for ent in valid_entries:
                 cid = int(ent.get("chat_id") or 0)
                 mid = int(ent.get("msg_id") or 0)
-                if not cid or not mid:
-                    continue
-                valid_entries += 1
                 ename = str(ent.get("name") or f"file_{mid}.mkv")
                 esz = int(ent.get("size") or 0)
                 ok, note = prewarm_hooks.enqueue_prewarm_direct(
@@ -1438,25 +1525,35 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     use_userbot=not str(cid).startswith("-100"),
                     reply_chat_id=msg.chat.id if msg else uid,
                     reply_msg_id=msg.id if msg else 0,
+                    silent=True,
+                    job_id=job_id,
                 )
                 if ok:
                     queued_n += 1
                 elif "disabled" in (note or "").lower():
+                    fin_fn = getattr(prewarm_hooks, "finalize_warm_job_total", None)
+                    if fin_fn is not None:
+                        fin_fn(job_id, 0)
                     await cq.answer(note, show_alert=True)
                     return
+
+            fin_fn = getattr(prewarm_hooks, "finalize_warm_job_total", None)
+            if fin_fn is not None:
+                fin_fn(job_id, queued_n)
             if valid_entries and msg is not None:
+                lbl = f"⚡ 0/{queued_n}" if queued_n > 1 else ("⚡ …" if queued_n == 1 else "⚡ On")
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
-                        batch_id, saved=cur_saved, warmed=True, active_route=cur_rt, token=token,
+                        batch_id, saved=cur_saved, warm_label=lbl, active_route=cur_rt, token=token,
                     ))
                 except Exception:
                     pass
-            await cq.answer(f"Queued Pre-Warm for {queued_n} file(s)" if queued_n else "All files already queued/warming")
+            await cq.answer(f"🔥 Warming {queued_n} file(s)…" if queued_n else "All files already queued/warming")
             return
 
         if op == "rb" and len(parts) >= 4 and msg is not None:
             batch_id, target_rt = parts[2], parts[3]
-            cur_saved, cur_warmed = _current_batch_states(msg)
+            cur_saved, cur_warm_label = _current_msg_states(msg)
             doc = await ls.get_playlist(batch_id)
             if not doc or not doc.get("entries"):
                 await cq.answer("Batch expired", show_alert=True)
@@ -1471,7 +1568,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             mode_note = f"{'LAN' if target_rt == 'lan' else 'Tailnet'} · keep links private"
             msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, f"\n\n<i>{mode_note}</i>", max_chars=3500)
             b_markup = build_batch_dl_markup(
-                batch_id, saved=cur_saved, warmed=cur_warmed, active_route=target_rt, token=token,
+                batch_id, saved=cur_saved, warm_label=cur_warm_label, active_route=target_rt, token=token,
             )
 
             async def _edit_chunk(target_mid: int, chunk_text: str, chunk_mk):
