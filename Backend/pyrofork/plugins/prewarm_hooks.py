@@ -137,8 +137,9 @@ async def _run_warm(item: pw.WarmItem) -> None:
 async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tuple[float, bool]:
     """Fetch head + tail chunks into the shared ChunkCache, discarding yielded bytes."""
     from Backend.fastapi.routes.stream_routes import (
-        _get_streamer, _get_userbot_streamer, get_parallel_prefetch, select_best_client)
-    from Backend.pyrofork.bot import USERBOT_CLIENT_INDEX, multi_clients, work_loads
+        _get_streamer, _get_userbot_streamer, gather_extra_clients,
+        get_parallel_prefetch, select_best_client)
+    from Backend.pyrofork.bot import USERBOT_CLIENT_INDEX, multi_clients
 
     if item.use_userbot:
         streamer = _get_userbot_streamer()
@@ -153,18 +154,9 @@ async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tupl
         index = select_best_client(0)
         streamer = _get_streamer(multi_clients[index], index)
         parallelism, prefetch = get_parallel_prefetch(len(multi_clients))
-        extras = []
-        if parallelism > 1 and len(multi_clients) > 1:
-            others = sorted((i for i in multi_clients if i != index),
-                            key=lambda i: work_loads.get(i, 0))
-            for ec_idx in others[:parallelism - 1]:
-                try:
-                    ec_streamer = _get_streamer(multi_clients[ec_idx], ec_idx)
-                    ec_fid = await ec_streamer.get_file_properties(
-                        chat_id=item.chat_id, message_id=item.msg_id)
-                    extras.append((ec_idx, ec_streamer, ec_fid))
-                except Exception:
-                    pass
+        extras = await gather_extra_clients(
+            multi_clients, index, item.chat_id, item.msg_id, parallelism=parallelism,
+        )
 
     file_id = await streamer.get_file_properties(
         chat_id=item.chat_id, message_id=item.msg_id)

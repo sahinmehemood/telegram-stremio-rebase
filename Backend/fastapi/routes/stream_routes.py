@@ -19,6 +19,7 @@ from Backend.helper.bounded import BoundedDict
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.buffered_streamer import BufferedByteStreamer
 from Backend.helper import own_bots
+from Backend.helper import stream_buffer as sb
 from Backend.helper.cf_stream import cf_stream_url
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
 from Backend.helper.encrypt import decode_string, encode_string
@@ -98,9 +99,11 @@ def _clients() -> dict:
 def select_best_client(target_dc: int) -> int:
     global _rr_counter
     clients = _clients()
+    cooldowns = sb.get_cooldowns()
 
     def _score(idx: int) -> int:
-        return work_loads.get(idx, 0) + 3 * client_failures.get(idx, 0)
+        cooldown_pen = 1000 if cooldowns.is_cooling(idx) else 0
+        return work_loads.get(idx, 0) + 3 * client_failures.get(idx, 0) + cooldown_pen
 
     if target_dc > 0:
         matching = [idx for idx, dc in client_dc_map.items() if dc == target_dc and idx in clients]
@@ -148,6 +151,45 @@ def _prefetch_for(index: int) -> tuple[int, int]:
     return (1, 1) if index == USERBOT_CLIENT_INDEX else get_parallel_prefetch(len(_clients()) - 1)
 
 
+async def gather_extra_clients(
+    clients: dict,
+    primary_index: int,
+    chat_id: int,
+    msg_id: int,
+    parallelism: int = 1,
+    *,
+    force_pool: bool = True,
+) -> list:
+    """Gather healthy, non-cooling pool clients for buffered multi-bot streaming & failover."""
+    if not clients or len(clients) <= 1 or primary_index == USERBOT_CLIENT_INDEX:
+        return []
+    policy = sb.get_policy()
+    if policy.enabled and force_pool:
+        max_extras = min(len(clients) - 1, max(policy.workers, 3))
+    elif parallelism > 1:
+        max_extras = min(len(clients) - 1, parallelism - 1)
+    else:
+        return []
+
+    cooldowns = sb.get_cooldowns()
+    other_indices = sorted(
+        (i for i in clients if i != primary_index),
+        key=lambda i: (1 if cooldowns.is_cooling(i) else 0, work_loads.get(i, 0)),
+    )
+
+    async def _get_extra_file_id(ec_idx: int):
+        ec_streamer = _get_streamer(clients[ec_idx], ec_idx)
+        try:
+            ec_fid = await ec_streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
+            return (ec_idx, ec_streamer, ec_fid)
+        except Exception as e:
+            LOGGER.warning("Extra client %s file_id fetch failed: %s", ec_idx, e)
+            return None
+
+    results = await asyncio.gather(*[_get_extra_file_id(i) for i in other_indices[:max_extras]])
+    return [r for r in results if r is not None]
+
+
 #----- Run fetch(streamer) on the Userbot when it is the default streamer, else (or on failure) on the bot pool
 async def _db_client(fetch):
     if not _pool.get() and SettingsManager.current().default_streaming == "userbot" and (ub := _get_userbot_streamer()):
@@ -155,8 +197,11 @@ async def _db_client(fetch):
             return USERBOT_CLIENT_INDEX, ub, await fetch(ub)
         except Exception as e:
             LOGGER.warning(f"[USERBOT] Falling back to bots: {e}")
+    clients = _clients()
+    if not clients:
+        raise HTTPException(status_code=503, detail="No Telegram client available")
     index = select_best_client(0)
-    streamer = _get_streamer(_clients()[index], index)
+    streamer = _get_streamer(clients[index], index)
     return index, streamer, await fetch(streamer)
 
 
@@ -292,6 +337,7 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
 @router.head("/dl/{token}/{id}/{name}")
 async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
     decoded = await decode_string(id)
+    _pool_token = None
 
     if not decoded.get("global") and own_bots.active(token_data):
         try:
@@ -302,53 +348,57 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
             pool = await own_bots.pool_for(token_data)
             if pool:
                 decoded = moved
-                _pool.set(pool)
+                _pool_token = _pool.set(pool)
         except Exception as e:
             LOGGER.warning(f"[OWN BOTS] Falling back to owner bots: {e}")
 
-    if request.method != "HEAD":
-        asyncio.create_task(record_stream_start(
-            token,
-            token_data.get("name") if token_data else None,
-            client_ip_from(request),
-            request.headers.get("user-agent", ""),
-        ))
+    try:
+        if request.method != "HEAD":
+            asyncio.create_task(record_stream_start(
+                token,
+                token_data.get("name") if token_data else None,
+                client_ip_from(request),
+                request.headers.get("user-agent", ""),
+            ))
 
-    if decoded.get("global"):
-        if decoded.get("zip"):
-            return await global_zip_media_streamer(
-                request=request, parts_payload=decoded["parts"],
+        if decoded.get("global"):
+            if decoded.get("zip"):
+                return await global_zip_media_streamer(
+                    request=request, parts_payload=decoded["parts"],
+                    token=token, token_data=token_data, stream_id_hash=id,
+                )
+            if "parts" in decoded:
+                return await global_virtual_media_streamer(
+                    request=request, parts_payload=decoded["parts"],
+                    token=token, token_data=token_data, stream_id_hash=id,
+                )
+            return await global_media_streamer(
+                request=request, chat_id=int(decoded["chat_id"]), msg_id=int(decoded["msg_id"]),
                 token=token, token_data=token_data, stream_id_hash=id,
             )
+
         if "parts" in decoded:
-            return await global_virtual_media_streamer(
+            if decoded.get("zip"):
+                return await db_zip_media_streamer(
+                    request=request, parts_payload=decoded["parts"],
+                    token=token, token_data=token_data, stream_id_hash=id,
+                )
+            return await virtual_media_streamer(
                 request=request, parts_payload=decoded["parts"],
                 token=token, token_data=token_data, stream_id_hash=id,
             )
-        return await global_media_streamer(
-            request=request, chat_id=int(decoded["chat_id"]), msg_id=int(decoded["msg_id"]),
+
+        msg_id = decoded.get("msg_id")
+        if not msg_id:
+            raise HTTPException(status_code=400, detail="Missing id")
+        chat_id = int(f"-100{decoded['chat_id']}")
+        return await media_streamer(
+            request=request, chat_id=chat_id, msg_id=int(msg_id),
             token=token, token_data=token_data, stream_id_hash=id,
         )
-
-    if "parts" in decoded:
-        if decoded.get("zip"):
-            return await db_zip_media_streamer(
-                request=request, parts_payload=decoded["parts"],
-                token=token, token_data=token_data, stream_id_hash=id,
-            )
-        return await virtual_media_streamer(
-            request=request, parts_payload=decoded["parts"],
-            token=token, token_data=token_data, stream_id_hash=id,
-        )
-
-    msg_id = decoded.get("msg_id")
-    if not msg_id:
-        raise HTTPException(status_code=400, detail="Missing id")
-    chat_id = int(f"-100{decoded['chat_id']}")
-    return await media_streamer(
-        request=request, chat_id=chat_id, msg_id=int(msg_id),
-        token=token, token_data=token_data, stream_id_hash=id,
-    )
+    finally:
+        if _pool_token is not None:
+            _pool.reset(_pool_token)
 
 
 #----- Stream a single Telegram file, with optional multi-client parallelism
@@ -376,24 +426,14 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
         "token": token,
     }
 
+    headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
+    if request.method == "HEAD":
+        return PlainResponse(status_code=status, headers=headers)
+
     parallelism, prefetch_count = _prefetch_for(index)
-    extra_clients_for_stream = []
-    clients = _clients()
-    if parallelism > 1 and len(clients) > 1:
-        other_indices = sorted((i for i in clients if i != index), key=lambda i: work_loads.get(i, 0))
-
-        async def _get_extra_file_id(ec_idx: int):
-            ec_client = clients[ec_idx]
-            ec_streamer = _get_streamer(ec_client, ec_idx)
-            try:
-                ec_fid = await ec_streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
-                return (ec_idx, ec_streamer, ec_fid)
-            except Exception as e:
-                LOGGER.warning("Extra client %s file_id fetch failed: %s", ec_idx, e)
-                return None
-
-        results = await asyncio.gather(*[_get_extra_file_id(i) for i in other_indices[:parallelism - 1]])
-        extra_clients_for_stream = [r for r in results if r is not None]
+    extra_clients_for_stream = await gather_extra_clients(
+        _clients(), index, chat_id, msg_id, parallelism=parallelism,
+    )
 
     body_gen = await streamer.prefetch_stream(
         file_id=file_id,
@@ -414,11 +454,6 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     )
 
     asyncio.create_task(track_usage(stream_id, token, token_data))
-
-    headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
-
-    if request.method == "HEAD":
-        return PlainResponse(status_code=status, headers=headers)
     return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 
 
@@ -449,12 +484,12 @@ async def virtual_media_streamer(request: Request, parts_payload: list, token: s
 
     parallelism, prefetch_count = _prefetch_for(index)
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
-
     common_headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
 
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=common_headers)
+
+    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = virtual_stream_generator(
         parts=parts, start=start, end=end, chunk_size=chunk_size,
@@ -512,12 +547,12 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
         "global_search": True,
     }
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
-
     headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
 
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)
+
+    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = await streamer.prefetch_stream(
         file_id=file_id,
@@ -568,12 +603,12 @@ async def global_virtual_media_streamer(request: Request, parts_payload: list, t
         "split_parts": len(parts),
     }
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
-
     headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
 
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)
+
+    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = virtual_stream_generator(
         parts=parts, start=start, end=end, chunk_size=chunk_size,
@@ -646,11 +681,11 @@ async def _zip_media_streamer(request, parts_payload, token, token_data, stream_
         "token": token,
         "zip_parts": len(parts),
     }
-    asyncio.create_task(track_usage(stream_id, token, token_data))
-
     headers, status = _build_stream_headers(mime_type, inner_name, req_length, range_header, start, end, inner_size)
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)
+
+    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = virtual_stream_generator(
         parts=parts, start=data_offset + start, end=data_offset + end, chunk_size=1024 * 1024,

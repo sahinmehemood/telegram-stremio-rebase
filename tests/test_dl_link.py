@@ -984,6 +984,37 @@ def test_dl_sweep_batches_and_serializes_concurrent_calls():
     run(main())
 
 
+def test_index_docs_top_limit_and_projection_fallback():
+    async def main():
+        reset()
+        docs = [
+            {"_id": f"U{i}", "msg_id": i, "name": f"Ep {i:03d}.mkv", "size": i * 10, "pooled_at": float(i), "pinned": i == 99}
+            for i in range(1, 101)
+        ]
+        # FakeColl without projection arg falls back smoothly
+        coll_no_proj = FakeColl(docs)
+        dl._dedupe_coll = lambda: coll_no_proj
+        top3 = await dl._index_docs(limit=3)
+        assert [d["msg_id"] for d in top3] == [100, 99, 98], top3
+        assert top3[1]["pinned"] is True
+        assert await dl._index_docs(limit=0) == []
+
+        # Motor-shaped collection supporting projection kw/positional arg
+        seen_projections = []
+
+        class ProjColl(FakeColl):
+            def find(self, query, projection=None):
+                seen_projections.append(projection)
+                return super().find(query)
+
+        coll_proj = ProjColl(docs)
+        dl._dedupe_coll = lambda: coll_proj
+        filtered = await dl._index_docs(query="05", limit=2)
+        assert seen_projections and seen_projections[0] == dl._INDEX_PROJECTION
+        assert [d["msg_id"] for d in filtered] == [59, 58], filtered
+    run(main())
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

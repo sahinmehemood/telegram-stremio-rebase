@@ -63,6 +63,7 @@ the menu is upstream's to own.
 """
 
 import asyncio
+import heapq
 import time
 from datetime import datetime
 from html import escape
@@ -656,6 +657,12 @@ async def dl_auto_link(client: Client, message: Message):
         LOGGER.warning(f"[DL] auto-link failed for message {message.id}: {e}")
 
 
+_INDEX_PROJECTION = {
+    "_id": 1, "msg_id": 1, "name": 1, "size": 1,
+    "pooled_at": 1, "ts": 1, "pinned": 1,
+}
+
+
 #----- DL Index: what's pooled, searchable and pinnable
 async def _index_docs(query=None, limit: int = 10):
     """Recent DL Index entries, newest first, optionally name-filtered.
@@ -664,33 +671,39 @@ async def _index_docs(query=None, limit: int = 10):
     existed simply show their post id as the name.
     """
     coll = _dedupe_coll()
-    if coll is None:
+    if coll is None or limit <= 0:
         return []
-    docs = []
+    q = str(query).lower() if query else None
+    heap: list[tuple[float, int, dict]] = []
+    seq = 0
     try:
-        async for doc in coll.find({}):
-            docs.append(doc)
+        try:
+            cursor = coll.find({}, _INDEX_PROJECTION)
+        except TypeError:
+            cursor = coll.find({})
+        async for doc in cursor:
+            if q and q not in str(doc.get("name") or "").lower():
+                continue
+            ts_val = float(doc.get("pooled_at") or doc.get("ts") or 0)
+            entry = {
+                "unique_id": doc.get("_id"),
+                "msg_id": doc.get("msg_id"),
+                "name": doc.get("name") or f"DL post {doc.get('msg_id')}",
+                "size": int(doc.get("size") or 0),
+                "pooled_at": doc.get("pooled_at") or doc.get("ts") or 0,
+                "pinned": bool(doc.get("pinned")),
+            }
+            item = (ts_val, -seq, entry)
+            seq += 1
+            if len(heap) < limit:
+                heapq.heappush(heap, item)
+            else:
+                heapq.heappushpop(heap, item)
     except Exception:
         return []
 
-    def stamp(d):
-        return d.get("pooled_at") or d.get("ts") or 0
-
-    docs.sort(key=stamp, reverse=True)
-    if query:
-        q = str(query).lower()
-        docs = [d for d in docs if q in str(d.get("name") or "").lower()]
-    out = []
-    for d in docs[:limit]:
-        out.append({
-            "unique_id": d.get("_id"),
-            "msg_id": d.get("msg_id"),
-            "name": d.get("name") or f"DL post {d.get('msg_id')}",
-            "size": int(d.get("size") or 0),
-            "pooled_at": stamp(d),
-            "pinned": bool(d.get("pinned")),
-        })
-    return out
+    heap.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [x[2] for x in heap]
 
 
 async def _dl_list(client: Client, message: Message, query: str) -> None:
