@@ -1246,7 +1246,7 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
 </div><!-- /settings-root -->
 
 <div class="pt-4">
-    <button onclick="saveSettings()" class="btn-primary w-full py-2.5 text-sm md:hidden">
+    <button id="save-btn-bottom" onclick="saveSettings()" class="btn-primary w-full py-2.5 text-sm md:hidden">
         <i class="fa-solid fa-floppy-disk"></i> Save Settings
     </button>
 </div>
@@ -1672,8 +1672,10 @@ async function clearBufferCache() {
             showToast(data.message || 'Chunk cache cleared.', 'success', 'Cleared');
             const ramEl = document.getElementById('buffer-ram-val');
             const diskEl = document.getElementById('buffer-disk-val');
+            const metaEl = document.getElementById('buffer-live-meta');
             if (ramEl) ramEl.textContent = '0.0 MiB';
             if (diskEl) diskEl.textContent = '0.0 MiB';
+            if (metaEl) metaEl.textContent = 'Chunk cache cleared.';
         } else {
             showToast(data.detail || 'Could not clear cache.', 'error', 'Error');
         }
@@ -1687,8 +1689,9 @@ async function clearBufferCache() {
 document.addEventListener('DOMContentLoaded', () => { applyBufferProfile(); toggleBufferFields(); });
 
 async function saveSettings() {
-    const btn   = document.getElementById('save-btn');
-    const label = document.getElementById('save-label');
+    const btn       = document.getElementById('save-btn');
+    const bottomBtn = document.getElementById('save-btn-bottom');
+    const label     = document.getElementById('save-label');
 
     const channelFields = [
         ...collectList('auth_channels'),
@@ -1716,7 +1719,8 @@ async function saveSettings() {
         return;
     }
 
-    btn.disabled  = true;
+    btn.disabled = true;
+    if (bottomBtn) bottomBtn.disabled = true;
     label.textContent = 'Saving…';
 
     const payload = {
@@ -1822,7 +1826,8 @@ async function saveSettings() {
         showToast('Network error — could not reach server.', 'error', 'Error');
         console.error(err);
     } finally {
-        btn.disabled  = false;
+        btn.disabled = false;
+        if (bottomBtn) bottomBtn.disabled = false;
         label.textContent = 'Save';
     }
 }

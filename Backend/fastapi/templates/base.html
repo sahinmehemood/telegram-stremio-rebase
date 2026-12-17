@@ -666,11 +666,17 @@ function escapeHtml(str) {
 }
 
 function toggleTip(btn, targetId) {
+    const card = btn.closest('details.fold-card');
     const scope = btn.closest('.fold-card, .tool-card, .settings-card, section, main') || document;
     const box = targetId ? document.getElementById(targetId) : scope.querySelector('.tip-box');
     if (!box) return;
     const next = box.hasAttribute('hidden');
-    if (next) box.removeAttribute('hidden'); else box.setAttribute('hidden', '');
+    if (next) {
+        box.removeAttribute('hidden');
+        if (card && !card.open) card.open = true;
+    } else {
+        box.setAttribute('hidden', '');
+    }
     btn.setAttribute('aria-expanded', next ? 'true' : 'false');
 }
 

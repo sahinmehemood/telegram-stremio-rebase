@@ -286,8 +286,10 @@ def test_flood_wait_hands_off_to_ready_bot_without_sleeping():
 
         c0.session.send = flood_30_once
         streamer, extras = make_streamer([c0, c1])
+        fid = FakeFileId()
+        fid.dc_id = 9  # fresh DC so prior test DcSpeedTable samples don't bias c1 over c0
         started = time.monotonic()
-        out = await stream(streamer, extras, data_len_chunks=4, stream_id="handoff")
+        out = await stream(streamer, extras, data_len_chunks=4, file_id=fid, stream_id="handoff")
         elapsed = time.monotonic() - started
         await settle()
         assert out == DATA[:4 * CHUNK]
