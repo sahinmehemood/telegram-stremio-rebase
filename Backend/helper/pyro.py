@@ -249,34 +249,17 @@ def clean_filename(filename: str) -> str:
 
 
 def get_readable_time(seconds: int) -> str:
-    count = 0
-    readable_time = ""
-    time_list = []
-    time_suffix_list = ["s", "m", "h", " days"]
-
-    while count < 4:
-        count += 1
-        if count < 3:
-            remainder, result = divmod(seconds, 60)
-        else:
-            remainder, result = divmod(seconds, 24)
-
-        if seconds == 0 and remainder == 0:
-            break
-
-        time_list.append(int(result))
-        seconds = int(remainder)
-
-    for x in range(len(time_list)):
-        time_list[x] = str(time_list[x]) + time_suffix_list[x]
-
-    if len(time_list) == 4:
-        readable_time += time_list.pop() + ", "
-
-    time_list.reverse()
-    readable_time += ": ".join(time_list)
-
-    return readable_time
+    seconds = int(seconds or 0)
+    if seconds <= 0:
+        return "0s"
+    parts = []
+    for unit_s, suffix in ((86400, " days"), (3600, "h"), (60, "m"), (1, "s")):
+        if seconds >= unit_s:
+            qty, seconds = divmod(seconds, unit_s)
+            parts.append(f"{qty}{suffix}")
+    if len(parts) > 1 and parts[0].endswith(" days"):
+        return parts[0] + ", " + ": ".join(parts[1:])
+    return ": ".join(parts)
 
 
 #----- Build the display filename stored for a media entry: drop URLs, emoji and
@@ -309,8 +292,12 @@ async def restart_notification():
                 chat_id, msg_id = map(int, data)
 
             try:
-                repo = SettingsManager.current().upstream_repo.split('/')
-                UPSTREAM_REPO = f"https://github.com/{repo[-2]}/{repo[-1]}"
+                raw_repo = (SettingsManager.current().upstream_repo or "").strip().rstrip("/")
+                repo = [p for p in raw_repo.split("/") if p]
+                UPSTREAM_REPO = (
+                    f"https://github.com/{repo[-2]}/{repo[-1]}"
+                    if len(repo) >= 2 else "local"
+                )
                 await StreamBot.edit_message_text(
                     chat_id=chat_id,
                     message_id=msg_id,

@@ -1697,14 +1697,17 @@ function removeItem(btn) {
     btn.closest('.multi-item').remove();
 }
 
+const CHANNEL_LIST_KEYS = new Set(['auth_channels', 'global_search_channels', 'manual_channels', 'library_channels']);
+
 function collectList(listKey) {
     const container = document.getElementById(listKey + '_items');
     if (!container) return [];
+    const isChannel = CHANNEL_LIST_KEYS.has(listKey);
     return [...container.querySelectorAll('[data-list="' + listKey + '"]')]
         .map(i => {
             if (i.dataset.id) return i.dataset.id.trim();
-            if (i.value !== undefined) return extractChannelId(i.value);
-            return extractChannelId(i.textContent || '');
+            const raw = i.value !== undefined ? i.value : (i.textContent || '');
+            return isChannel ? extractChannelId(raw) : String(raw).trim();
         })
         .filter(Boolean);
 }
@@ -2081,18 +2084,26 @@ async function saveSettings() {
         ...collectList('auth_channels'),
         ...collectList('global_search_channels'),
         ...collectList('manual_channels'),
+        ...collectList('library_channels'),
     ];
     const acEl = document.getElementById('announcement_channel');
     const scEl = document.getElementById('skip_channel');
+    const dcEl = document.getElementById('dl_channel_id');
     const acId = (acEl.dataset.id || extractChannelId(acEl.value.trim()));
     const scId = (scEl.dataset.id || extractChannelId(scEl.value.trim()));
+    const dcId = dcEl ? (dcEl.dataset.id || extractChannelId(dcEl.value.trim())) : '';
     if (acId) channelFields.push(acId);
     if (scId) channelFields.push(scId);
+    if (dcId) channelFields.push(dcId);
     for (const c of channelFields) {
         if (!isValidChannelId(c)) {
             alert('Only channel IDs in -100xxxxxxxxxx format are accepted: ' + c);
             return;
         }
+    }
+    if (dcEl && dcEl.value.trim() && !dcId) {
+        alert('DL channel must be -100xxxxxxxxxx format.');
+        return;
     }
     if (acEl.value.trim() && !acId) {
         alert('Announcement channel must be -100xxxxxxxxxx format.');
@@ -2301,6 +2312,14 @@ function renderSettings(s) {
     // Plain text/number fields
     document.getElementById('admin_username').value = s.admin_username || '';
     document.getElementById('admin_password').value = '';  // never re-fill password
+    const ssEl = document.getElementById('session_secret');
+    if (ssEl) {
+        ssEl.value = '';
+        ssEl.type = 'password';
+        ssEl.placeholder = s.session_secret_set ? '•••••••• (set)' : 'Leave blank to keep';
+    }
+    if (document.getElementById('payment_instructions')) document.getElementById('payment_instructions').value = s.payment_instructions || '';
+    if (document.getElementById('payment_qr_url')) document.getElementById('payment_qr_url').value = s.payment_qr_url || '';
     document.getElementById('tmdb_api').value = s.tmdb_api || '';
     if (document.getElementById('tvdb_api')) document.getElementById('tvdb_api').value = s.tvdb_api || '';
     document.getElementById('base_url').value = s.base_url || '';

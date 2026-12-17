@@ -211,15 +211,26 @@ def make_key(chat_id: int, msg_id: int) -> str:
     return f"{int(chat_id)}:{int(msg_id)}"
 
 
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", "ignore")
+
+
 def safe_filename(name: str, fallback: str = "media.mkv") -> str:
     raw = os.path.basename(str(name or "").replace("\\", "/").replace("\x00", "")).strip()
     raw = re.sub(r'[<>:"|?*]+', "_", raw).strip(". ")
     if not raw:
         raw = fallback
-    if len(raw) > 180:
+    # Cap well under 255-byte Android/Linux NAME_MAX so _{suffix}.part never overflows
+    if len(raw.encode("utf-8")) > 190:
         stem, ext = os.path.splitext(raw)
-        raw = stem[:180 - len(ext)] + ext
-    return raw
+        if len(ext.encode("utf-8")) > 32:
+            ext = _truncate_utf8(ext, 32)
+        budget = max(16, 190 - len(ext.encode("utf-8")))
+        raw = _truncate_utf8(stem, budget) + ext
+    return raw or fallback
 
 
 def allocate_file_path(directory: str, name: str, key: str) -> str:
@@ -326,12 +337,20 @@ async def list_local_files(limit: int = 200) -> List[dict]:
         return []
     docs: List[dict] = []
     stale_keys: List[str] = []
+    now = time.time()
     try:
         async for doc in coll.find({}):
-            if doc.get("status") == "ready" and not _verify_disk_doc(doc):
+            status = doc.get("status")
+            if status == "ready" and not _verify_disk_doc(doc):
                 if doc.get("_id"):
                     stale_keys.append(doc["_id"])
                 continue
+            if status == "downloading":
+                started = float(doc.get("queued_at") or 0)
+                if started and (now - started) > 6 * 3600 and not os.path.isfile((doc.get("file_path") or "") + ".part"):
+                    if doc.get("_id"):
+                        stale_keys.append(doc["_id"])
+                    continue
             docs.append(doc)
     except Exception:
         return []

@@ -225,6 +225,7 @@ class _ChunkFetcher:
         flood_tries = 0
         flood_limit = max(MAX_FLOOD_TRIES, len(self.pool))
         tried: set = set()
+        refreshed_once: set = set()
         attempt = 0
         while tries < MAX_CHUNK_TRIES and flood_tries < flood_limit and not self.stop_event.is_set():
             pos = _pick_pool_pos(
@@ -278,9 +279,12 @@ class _ChunkFetcher:
                 flood_wait, extra_try = await self._handle_fetch_error(member, exc, tries)
                 if flood_wait > 0:
                     flood_tries += 1
+                elif extra_try == "flood_shed":
+                    flood_tries += 1
+                elif extra_try == "file_ref_refreshed" and pos not in refreshed_once:
+                    refreshed_once.add(pos)
+                    tried.discard(pos)
                 else:
-                    if extra_try == "flood_shed":
-                        flood_tries += 1
                     tries += 1
                     if not extra_try:
                         await asyncio.sleep(_backoff_s(tries))
@@ -298,7 +302,8 @@ class _ChunkFetcher:
     ) -> Tuple[float, str]:
         err_str = str(exc)
         if "FILE_REFERENCE" in err_str or "file_reference" in err_str.lower():
-            await member.refresh()
+            if await member.refresh():
+                return 0.0, "file_ref_refreshed"
         flood_m = _FLOOD_RE.search(err_str)
         if not flood_m:
             return 0.0, ""
@@ -371,8 +376,8 @@ async def _run_producer(
         await q.put(("error", None) if end_kind == "error" else (None, None))
     except asyncio.CancelledError:
         try:
-            await q.put((None, None))
-        except Exception:
+            q.put_nowait((None, None))
+        except asyncio.QueueFull:
             pass
         raise
     except Exception as exc:
@@ -577,14 +582,20 @@ class BufferedByteStreamer(ByteStreamer):
             "buffer_seek_burst": seek_burst,
         }
         ACTIVE_STREAMS[stream_id] = stream_entry
-        work_loads[client_index] += 1
+        work_loads[client_index] = work_loads.get(client_index, 0) + 1
 
         sb.maybe_trim_cache_for_rss()
         budget = sb.FloodBudget(policy.max_flood_wait_s)
         window = sb.AdaptiveWindow(initial, maximum, adaptive=(policy.adaptive and not is_probe))
         q: asyncio.Queue = asyncio.Queue(maxsize=max_buffered)
         stop_event = asyncio.Event()
-        pool = await _build_session_pool(self, client_index, file_id, extra_clients, chat_id, message_id)
+        try:
+            pool = await _build_session_pool(self, client_index, file_id, extra_clients, chat_id, message_id)
+        except Exception:
+            ACTIVE_STREAMS.pop(stream_id, None)
+            if stream_entry.pop("load_held", False):
+                work_loads[client_index] = max(0, work_loads.get(client_index, 0) - 1)
+            raise
         fetcher = _ChunkFetcher(
             pool=pool, policy=policy, cache=sb.get_cache(), budget=budget,
             cooldowns=sb.get_cooldowns(), window=window, dc_speeds=sb.get_dc_speed_table(),
@@ -608,6 +619,7 @@ class BufferedByteStreamer(ByteStreamer):
                 else ()
             )
             fired_marks = set()
+            completed_normally = False
             try:
                 while True:
                     disconnect_counter += 1
@@ -630,12 +642,14 @@ class BufferedByteStreamer(ByteStreamer):
                         stream_entry["status"] = "error"
                         break
                     if off_chunk is None:
+                        completed_normally = True
                         break
                     off, chunk = off_chunk
                     if off == "error":
                         stream_entry["status"] = "error"
                         break
                     if off is None and chunk is None:
+                        completed_normally = True
                         break
 
                     out_chunk = _slice_chunk(chunk, current_part_idx, part_count, first_part_cut, last_part_cut)
@@ -665,7 +679,9 @@ class BufferedByteStreamer(ByteStreamer):
                 if not producer_task.done():
                     producer_task.cancel()
             finally:
-                aborted_early = stop_event.is_set() and stream_entry.get("status") == "active"
+                aborted_early = (not completed_normally) and stream_entry.get("status") == "active"
+                if aborted_early:
+                    stream_entry["status"] = "cancelled"
                 stop_event.set()
                 if not producer_task.done():
                     try:

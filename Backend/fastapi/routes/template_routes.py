@@ -251,7 +251,12 @@ async def tools_page(request: Request, _: bool = Depends(require_auth)):
 #----- Settings page with current config and database list
 async def settings_page(request: Request, _: bool = Depends(require_auth)):
     settings = SettingsManager.current().to_dict()
+    settings["admin_password_set"] = bool(settings.get("admin_password"))
+    settings["session_secret_set"] = bool(settings.get("session_secret"))
+    settings["library_bridge_secret_set"] = bool(settings.get("library_bridge_secret"))
     settings["admin_password"] = ""
+    settings["session_secret"] = ""
+    settings["library_bridge_secret"] = ""
     try:
         settings["database_list"] = db.get_database_list()
     except Exception:

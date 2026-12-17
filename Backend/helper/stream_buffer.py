@@ -512,6 +512,7 @@ class DiskTier:
 
     def stats(self) -> Dict[str, Any]:
         with self._lock:
+            self._ensure_loaded()
             return {
                 "budget_bytes": self._budget,
                 "size_bytes": self._size,
@@ -540,6 +541,7 @@ class ChunkCache:
         self._hits = 0
         self._misses = 0
         self._disk = disk
+        self._gen = 0
 
     @property
     def budget_bytes(self) -> int:
@@ -596,6 +598,7 @@ class ChunkCache:
         self._evict(spill=spill)
 
     async def _ainsert(self, key: CacheKey, data: bytes, spill: bool) -> None:
+        gen = self._gen
         existing = self._entries.pop(key, None)
         if existing is not None:
             self._size -= len(existing)
@@ -604,6 +607,8 @@ class ChunkCache:
         evicted = self._pop_over_budget()
         if spill and self._disk is not None and evicted:
             for ekey, edata in evicted:
+                if self._gen != gen:
+                    break
                 await self._disk.aput(ekey, edata)
 
     def _pop_over_budget(self, target_bytes: Optional[int] = None) -> list:
@@ -631,12 +636,14 @@ class ChunkCache:
             self._disk.resize(disk_budget_bytes)
 
     def clear(self) -> None:
+        self._gen += 1
         self._entries.clear()
         self._size = 0
         if self._disk is not None:
             self._disk.clear()
 
     def delete_many(self, keys) -> int:
+        self._gen += 1
         if not keys:
             return 0
         freed = 0

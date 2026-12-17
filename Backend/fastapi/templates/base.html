@@ -475,13 +475,12 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
 }
 #account-pop.open { opacity: 1; transform: none; pointer-events: auto; visibility: visible; transition: opacity .18s var(--ease), transform .22s var(--ease), visibility 0s; }
 
-.theme-opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
-.theme-opt { display: flex; flex-direction: column; align-items: center; gap: .45rem; padding: .6rem .25rem .5rem; border-radius: 14px; border: 1px solid var(--border); background: transparent; color: var(--text-sec); font-size: .78rem; cursor: pointer; transition: border-color .18s var(--ease), color .18s var(--ease), transform .12s var(--ease); }
-.theme-opt:hover { color: var(--text); }
+.theme-opts { display: flex; flex-wrap: wrap; gap: .38rem; }
+.theme-opt { display: inline-flex; align-items: center; gap: .4rem; padding: .34rem .62rem; border-radius: 9999px; border: 1px solid var(--border); background: transparent; color: var(--text-sec); font-size: .75rem; font-weight: 500; cursor: pointer; transition: border-color .18s var(--ease), color .18s var(--ease), background-color .18s var(--ease), transform .12s var(--ease); }
+.theme-opt:hover { color: var(--text); background: var(--surface); }
 .theme-opt:active { transform: scale(.96); }
-.theme-opt[aria-pressed="true"] { border-color: var(--primary); color: var(--text); }
-.swatch { position: relative; width: 34px; height: 34px; border-radius: 9999px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--text) 16%, transparent); }
-.swatch::after { content: ""; position: absolute; right: 6px; bottom: 6px; width: 12px; height: 12px; border-radius: 9999px; background: var(--sw); }
+.theme-opt[aria-pressed="true"] { border-color: var(--primary); color: var(--text); background: color-mix(in srgb, var(--primary) 12%, transparent); }
+.swatch { width: 12px; height: 12px; border-radius: 9999px; flex-shrink: 0; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); background: linear-gradient(135deg, var(--bg-sw) 50%, var(--sw) 50%); }
 
 .menu-row { display: flex; align-items: center; gap: .7rem; width: 100%; padding: .65rem .75rem; border-radius: 12px; color: var(--text); text-decoration: none; font-size: .9rem; background: none; border: 0; cursor: pointer; transition: background-color .15s var(--ease); }
 .menu-row:hover { background: var(--surface-2); }
@@ -743,7 +742,7 @@ document.querySelectorAll('[data-theme-picker]').forEach(box => {
     box.innerHTML = THEME_KEYS.map(k => {
         const c = THEMES[k].colors;
         return `<button type="button" class="theme-opt" data-key="${k}" aria-pressed="${k === document.documentElement.dataset.theme}">
-            <span class="swatch" style="background:${c.background};--sw:${c.primary}"></span>${escapeHtml(THEMES[k].name)}</button>`;
+            <span class="swatch" style="--bg-sw:${c.background};--sw:${c.primary}"></span><span>${escapeHtml(THEMES[k].name)}</span></button>`;
     }).join('');
     box.addEventListener('click', e => {
         const b = e.target.closest('.theme-opt');

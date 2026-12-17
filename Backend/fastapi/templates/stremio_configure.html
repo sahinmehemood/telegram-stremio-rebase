@@ -272,10 +272,10 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
 .cfg-hint { font-size: .72rem; color: var(--text-sec); margin-top: 6px; }
 .seg { display: flex; gap: 6px; background: var(--surface); border: 1px solid var(--hairline); border-radius: .8rem; padding: 4px; }
 .seg-btn { flex: 1; padding: 9px; border-radius: .6rem; border: none; background: transparent; color: var(--text-sec); font-weight: 600; font-size: .82rem; cursor: pointer; }
-.seg-btn.active { background: var(--primary); color: #fff; }
+.seg-btn.active { background: var(--primary); color: var(--on-primary); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .qchip { padding: 7px 14px; border-radius: 9999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--text); font-weight: 600; font-size: .8rem; cursor: pointer; }
-.qchip.on { background: linear-gradient(135deg, var(--primary), var(--accent)); color: #fff; border-color: transparent; }
+.qchip.on { background: linear-gradient(135deg, var(--primary), var(--accent)); color: var(--on-primary); border-color: transparent; }
 .cfg-catalogs { display: flex; flex-direction: column; gap: 6px; }
 .cfg-cat { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: .7rem; background: var(--surface); }
 .cfg-cat.hidden-cat { opacity: .5; }

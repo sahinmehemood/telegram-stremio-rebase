@@ -332,6 +332,10 @@
         return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
     }
 
+    function escJsArg(s) {
+        return escHtml(String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+    }
+
     function fmtBytes(bytes) {
         const v = Number(bytes || 0);
         if (!v) return '0 B';
@@ -396,10 +400,10 @@
     }
 
     function buildActions(t) {
-        const safeName = escHtml(t.user_name || String(t.user_id || ''));
+        const safeName = escJsArg(t.user_name || String(t.user_id || ''));
         let btns = '';
 
-        const tokenArg = t.token ? escHtml(t.token) : '';
+        const tokenArg = t.token ? escJsArg(t.token) : '';
 
         if (t.has_token) {
             btns += `<button onclick="openLimitsModal('${tokenArg}', ${t.daily_limit_gb || 0}, ${t.monthly_limit_gb || 0})" class="action-chip glass-btn">Limits</button>`;

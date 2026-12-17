@@ -70,14 +70,23 @@ def make_json_safe(obj):
 
 #----- Parse an HTTP Range header into (start, end) bounds
 def parse_range_header(range_header: str, file_size: int):
+    if file_size <= 0:
+        if range_header:
+            raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable", headers={"Content-Range": "bytes */0"})
+        return 0, -1
     if not range_header:
         return 0, file_size - 1
     try:
-        value = range_header.replace("bytes=", "").strip()
-        start_str, end_str = value.split("-")
+        raw = range_header.strip()
+        if raw[:6].lower() != "bytes=":
+            raise ValueError("Unsupported range unit")
+        value = raw[6:].strip()
+        start_str, end_str = value.split("-", 1)
         if start_str == "":
             length = int(end_str)
-            start = file_size - length
+            if length <= 0:
+                raise ValueError("Empty suffix length")
+            start = max(0, file_size - length)
             end = file_size - 1
         elif end_str == "":
             start = int(start_str)
@@ -312,6 +321,8 @@ _SUBTITLE_MIME = {
 #----- Serve a subtitle file fully in-memory (files are small)
 @router.get("/sub/{token}/{id}/{name}")
 async def subtitle_handler(token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
     try:
         decoded = await decode_string(id)
         chat_id = int(f"-100{decoded['chat_id']}")
@@ -343,7 +354,12 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
 @router.get("/dl/{token}/{id}/{name}")
 @router.head("/dl/{token}/{id}/{name}")
 async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
-    decoded = await decode_string(id)
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    try:
+        decoded = await decode_string(id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid stream id")
     _pool_token = None
 
     if not decoded.get("global") and own_bots.active(token_data):
@@ -449,7 +465,7 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     offset = start - (start % chunk_size)
     first_part_cut = start - offset
     last_part_cut = (end % chunk_size) + 1
-    part_count = math.ceil(end / chunk_size) - math.floor(offset / chunk_size)
+    part_count = 0 if end < start else ((end // chunk_size) - (offset // chunk_size) + 1)
     stream_id = secrets.token_hex(8)
     decoded_name = unquote(request.path_params.get("name", ""))
     final_title = await _lookup_title(stream_id_hash, decoded_name)
@@ -573,7 +589,7 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
     offset = start - (start % chunk_size)
     first_part_cut = start - offset
     last_part_cut = (end % chunk_size) + 1
-    part_count = math.ceil(end / chunk_size) - math.floor(offset / chunk_size)
+    part_count = 0 if end < start else ((end // chunk_size) - (offset // chunk_size) + 1)
     stream_id = secrets.token_hex(8)
 
     file_name, mime_type = _resolve_filename_mime(file_id)

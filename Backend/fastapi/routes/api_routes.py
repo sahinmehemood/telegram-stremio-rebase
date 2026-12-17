@@ -198,6 +198,8 @@ async def delete_media_api(
             return {"message": "Media deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Media not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -258,7 +260,9 @@ async def update_media_api(
             return {"message": "Media updated successfully"}
         else:
             raise HTTPException(status_code=404, detail="Media not found or no changes made")
-            
+
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -274,6 +278,8 @@ async def get_media_details_api(
             return result
         else:
             raise HTTPException(status_code=404, detail="Media not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -285,6 +291,8 @@ async def delete_movie_quality_api(tmdb_id: str | int, db_index: int, id: str):
             return {"message": "Quality deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Quality not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -298,6 +306,8 @@ async def delete_tv_quality_api(
             return {"message": "deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Quality not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -311,6 +321,8 @@ async def delete_tv_episode_api(
             return {"message": "Episode deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Episode not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -322,6 +334,8 @@ async def delete_tv_season_api(tmdb_id: str | int, db_index: int, season: int):
             return {"message": "Season deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Season not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -497,13 +511,17 @@ async def speed_test_stream_api(
 
         #----- Resolve the FileId to report the target DC
         target_dc = "?"
+        _tmp_streamer = None
         try:
             primary_client = multi_clients.get(0) or next(iter(multi_clients.values()))
-            streamer = ByteStreamer(primary_client)
-            file_id = await streamer.get_file_properties(chat_id, int(msg_id))
+            _tmp_streamer = ByteStreamer(primary_client, prewarm=False)
+            file_id = await _tmp_streamer.get_file_properties(chat_id, int(msg_id))
             target_dc = file_id.dc_id
         except Exception:
             pass
+        finally:
+            if _tmp_streamer is not None:
+                _tmp_streamer.close()
 
         #----- Initial start event so the frontend can build its table
         yield f"data: {json.dumps({'type': 'start', 'total': total, 'target_dc': target_dc})}\n\n"
@@ -515,9 +533,20 @@ async def speed_test_stream_api(
             async def on_progress(prog_data):
                 await queue.put({"type": "progress", "data": prog_data})
 
-            result = await _speed_test_single_client(
-                client, idx, chat_id, int(msg_id), progress_callback=on_progress
-            )
+            try:
+                result = await _speed_test_single_client(
+                    client, idx, chat_id, int(msg_id), progress_callback=on_progress
+                )
+            except Exception as exc:
+                result = {
+                    "client_index": idx,
+                    "dc_id": "?",
+                    "ping_ms": None,
+                    "speed_mbps": None,
+                    "time_taken_sec": None,
+                    "bytes_downloaded": 0,
+                    "error": str(exc),
+                }
             await queue.put({"type": "result", "data": result})
 
         tasks = [
@@ -1941,7 +1970,20 @@ async def update_settings_api(payload: dict) -> dict:
         if not isinstance(payload["library_channels"], list):
             raise HTTPException(status_code=400, detail="'library_channels' must be a list.")
         try:
-            payload["library_channels"] = [int(v) for v in payload["library_channels"] if str(v).strip()]
+            clean_lib = []
+            for v in payload["library_channels"]:
+                if not str(v).strip():
+                    continue
+                sval = str(v).strip()
+                if not sval.startswith("-100") or not sval[4:].isdigit() or len(sval) < 8:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid library channel: '{sval}'. Must be -100xxxxxxxxxx format."
+                    )
+                clean_lib.append(int(sval))
+            payload["library_channels"] = clean_lib
+        except HTTPException:
+            raise
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="All library_channels must be integers.")
     if len([k for k in ("better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled") if payload.get(k)]) > 1:
@@ -1957,14 +1999,6 @@ async def update_settings_api(payload: dict) -> dict:
                     status_code=400,
                     detail=f"Invalid database URI (must start with mongodb:// or mongodb+srv://): {uri[:30]}…"
                 )
-
-    if "approver_ids" in payload:
-        if not isinstance(payload["approver_ids"], list):
-            raise HTTPException(status_code=400, detail="'approver_ids' must be a list.")
-        try:
-            payload["approver_ids"] = [int(v) for v in payload["approver_ids"] if str(v).strip()]
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail="All approver_ids must be integers.")
 
     if "subscription_group_id" in payload:
         try:
@@ -2034,7 +2068,7 @@ async def update_settings_api(payload: dict) -> dict:
     #----- that's flagged as anime (the receiver only indexes files from auth channels).
     _channel_fields = ("auth_channels", "manual_channels", "global_search_channels",
                        "anime_channels", "announcement_channel", "skip_channel",
-                       "dl_channel_id")
+                       "dl_channel_id", "library_channels")
     if any(field in payload for field in _channel_fields):
         current = SettingsManager.current()
 
@@ -2051,14 +2085,23 @@ async def update_settings_api(payload: dict) -> dict:
             "ANNOUNCEMENT": _norm_ids(payload.get("announcement_channel", current.announcement_channel)),
             "SKIP": _norm_ids(payload.get("skip_channel", current.skip_channel)),
             "DL": _norm_ids(payload.get("dl_channel_id", str(current.dl_channel_id or ""))),
+            "LIBRARY": _norm_ids(payload.get("library_channels", list(current.library_channels))),
         }
 
-        allowed_overlap = frozenset({"AUTH", "ANIME"})
+        # AUTH & ANIME overlap (anime channels live in auth_channels).
+        # LIBRARY writes into auth/anime/manual channels, so only protect DL/SKIP/ANNOUNCEMENT from LIBRARY.
+        allowed_overlaps = {
+            frozenset({"AUTH", "ANIME"}),
+            frozenset({"LIBRARY", "AUTH"}),
+            frozenset({"LIBRARY", "ANIME"}),
+            frozenset({"LIBRARY", "MANUAL"}),
+            frozenset({"LIBRARY", "GLOBAL SEARCH"}),
+        }
         names = list(groups)
         for i in range(len(names)):
             for j in range(i + 1, len(names)):
                 a, b = names[i], names[j]
-                if frozenset({a, b}) == allowed_overlap:
+                if frozenset({a, b}) in allowed_overlaps:
                     continue
                 clash = groups[a] & groups[b]
                 if clash:
@@ -2552,7 +2595,7 @@ async def import_config_api(payload: dict) -> dict:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         LOGGER.error(f"Config import error: {e}")
-        return {"status": "error", "message": str(e)}
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 #----- Lightweight liveness probe; start_time changes on every boot (restart detection)
@@ -2600,19 +2643,22 @@ async def download_logs_api():
 #----- Run the updater then re-exec the app; runs after the HTTP response is flushed
 async def _perform_restart(delay: float = 1.0) -> None:
     await asyncio.sleep(delay)
+    uv_path = shutil.which("uv")
     try:
         LOGGER.info("Web-triggered restart: running updater...")
-        proc = await asyncio.create_subprocess_exec("uv", "run", "update.py")
+        if uv_path:
+            proc = await asyncio.create_subprocess_exec(uv_path, "run", "update.py")
+        else:
+            proc = await asyncio.create_subprocess_exec(sys.executable, "update.py")
         await proc.wait()
     except Exception as e:
         LOGGER.error(f"Restart updater failed: {e}")
 
-    uv_path = shutil.which("uv")
-    if not uv_path:
-        LOGGER.error("Restart aborted: uv not found in PATH.")
-        return
     LOGGER.info("Web-triggered restart: re-executing app...")
-    os.execl(uv_path, uv_path, "run", "-m", "Backend")
+    if uv_path:
+        os.execl(uv_path, uv_path, "run", "-m", "Backend")
+    else:
+        os.execl(sys.executable, sys.executable, "-m", "Backend")
 
 
 #----- Trigger a restart from the web (was /restart)

@@ -1643,22 +1643,34 @@
 
             if (msg.type === 'progress') {
                 const r = msg.data;
-                const tr = pendingRows[r.client_index];
-                if (tr) {
-                    maxSpeed = Math.max(maxSpeed, r.speed_mbps || 0, 1);
-                    const newTr = _resultRow(r, '', maxSpeed);
-
-                    if (pendingRows[r.client_index]) {
-                        pendingRows[r.client_index].replaceWith(newTr);
-                        delete pendingRows[r.client_index];
-                    } else {
-                        document.getElementById('st-tbody').appendChild(newTr);
-                    }
-
-                    allResults.push(r);
-                    completedCount += 1;
-                    updateSummary();
+                maxSpeed = Math.max(maxSpeed, r.speed_mbps || 0, 1);
+                const newTr = _resultRow(r, '', maxSpeed);
+                newTr.dataset.clientIdx = String(r.client_index);
+                const existing = pendingRows[r.client_index] || document.querySelector(`#st-tbody tr[data-client-idx="${r.client_index}"]`);
+                if (existing) {
+                    existing.replaceWith(newTr);
+                    pendingRows[r.client_index] = newTr;
+                } else {
+                    document.getElementById('st-tbody').appendChild(newTr);
+                    pendingRows[r.client_index] = newTr;
                 }
+            }
+
+            if (msg.type === 'result') {
+                const r = msg.data;
+                maxSpeed = Math.max(maxSpeed, r.speed_mbps || 0, 1);
+                const finalTr = _resultRow(r, '', maxSpeed);
+                finalTr.dataset.clientIdx = String(r.client_index);
+                const existing = pendingRows[r.client_index] || document.querySelector(`#st-tbody tr[data-client-idx="${r.client_index}"]`);
+                if (existing) {
+                    existing.replaceWith(finalTr);
+                } else {
+                    document.getElementById('st-tbody').appendChild(finalTr);
+                }
+                delete pendingRows[r.client_index];
+                allResults.push(r);
+                completedCount += 1;
+                updateSummary();
             }
 
             if (msg.type === 'done') {

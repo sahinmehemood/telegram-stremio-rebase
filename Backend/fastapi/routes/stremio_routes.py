@@ -1913,9 +1913,9 @@ def _streams_from_global_results(token: str, global_results: list) -> list:
                                is_split=is_split, parts=r.get("part_count", 0), channel=r.get("source_chat"))
         if custom:
             stream_name, stream_title = custom
-        bases = resolve_stream_bases(settings)
+        bases = [pair for pair in resolve_stream_bases(settings) if pair[1]]
         if cf_enabled():
-            cf_url = cf_stream_url(token, r['token'], quote(r['title']))
+            cf_url = cf_stream_url(token, r['token'], quote(r['title'], safe=""))
             if settings.cf_stream_mode == "cloudflare":
                 streams.append({"name": stream_name, "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
                                 "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}")}})
@@ -1923,7 +1923,7 @@ def _streams_from_global_results(token: str, global_results: list) -> list:
             streams.append({"name": f"{stream_name} (Cloudflare)", "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
                             "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}", "(Cloudflare)")}})
         for lbl, base in bases:
-            url = f"{base}/dl/{token}/{r['token']}/{quote(r['title'])}"
+            url = f"{base}/dl/{token}/{r['token']}/{quote(r['title'], safe='')}"
             label = f"[{lbl}]" if lbl else ""
             streams.append({
                 "name": f"{stream_name} {label}".strip(),
@@ -2242,9 +2242,12 @@ async def get_streams(
                 if cf_url:
                     add("" if cf_only else "(Cloudflare)", cf_url)
                 if not cf_only:
-                    bases = resolve_stream_bases(settings)
+                    bases = [pair for pair in resolve_stream_bases(settings) if pair[1]]
                     if proxy_url:
-                        if settings.show_proxy_and_non_proxy_both:
+                        if settings.lan_mode == "lan" and bases:
+                            for lbl, base in bases:
+                                add(f"[{lbl}]" if lbl else "", f"{base}/dl/{token}/{quality.get('id')}/video.mkv")
+                        elif settings.show_proxy_and_non_proxy_both:
                             add("(Proxy)", proxy_url, True)
                             for lbl, base in bases:
                                 route_url = f"{base}/dl/{token}/{quality.get('id')}/video.mkv"

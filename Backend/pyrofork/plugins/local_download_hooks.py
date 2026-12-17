@@ -58,9 +58,9 @@ class DownloadItem:
 _queue: deque[DownloadItem] = deque()
 _queued_keys: set[str] = set()
 _worker_task: Optional[asyncio.Task] = None
+_active_task: Optional[asyncio.Task] = None
 _current: Optional[Dict] = None
 _cancel_keys: set[str] = set()
-_cancel_all = False
 
 
 def _policy() -> ls.LocalPolicy:
@@ -117,7 +117,7 @@ async def _notify_dm(chat_id: int, reply_to: Optional[int], text: str) -> None:
 
 
 async def _worker() -> None:
-    global _current, _cancel_all
+    global _current, _active_task
     while True:
         if not _queue:
             _current = None
@@ -125,14 +125,15 @@ async def _worker() -> None:
             continue
         item = _queue.popleft()
         _queued_keys.discard(item.key)
-        if _cancel_all or item.key in _cancel_keys:
+        if item.key in _cancel_keys:
             _cancel_keys.discard(item.key)
-            if not _queue:
-                _cancel_all = False
             continue
-        _cancel_all = False
+        task = asyncio.create_task(_run_download(item))
+        _active_task = task
         try:
-            await _run_download(item)
+            await task
+        except asyncio.CancelledError:
+            await ls.delete_local_file(item.key)
         except Exception as exc:
             LOGGER.warning(f"[LOCAL] download failed for {item.key}: {exc}")
             await ls.delete_local_file(item.key)
@@ -142,6 +143,7 @@ async def _worker() -> None:
                 f"⚠️ <b>Download failed</b> — <code>{escape(item.name)}</code>\n{escape(str(exc))}",
             )
         finally:
+            _active_task = None
             _current = None
             _cancel_keys.discard(item.key)
         await asyncio.sleep(0.25)
@@ -163,6 +165,12 @@ async def _run_download(item: DownloadItem) -> None:
             item.reply_msg_id,
             f"💾 <b>Already on disk</b> · <code>{escape(item.name)}</code>\n\n{_format_links_html(links)}",
         )
+        return
+
+    if _real_stream_active():
+        _queue.appendleft(item)
+        _queued_keys.add(item.key)
+        await asyncio.sleep(10.0)
         return
 
     await ls.prune_expired_and_over_budget(policy, reserve_bytes=item.size)
@@ -257,17 +265,16 @@ async def _run_download(item: DownloadItem) -> None:
     written = 0
     last_flush = time.time()
     cancelled = False
+    yielded_for_stream = False
     try:
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
         async with aiofiles.open(part_path, "wb") as fh:
             async for chunk in gen:
-                if _cancel_all or item.key in _cancel_keys:
+                if item.key in _cancel_keys:
                     cancelled = True
                     break
-                while _real_stream_active() and not (_cancel_all or item.key in _cancel_keys):
-                    await asyncio.sleep(1.0)
-                if _cancel_all or item.key in _cancel_keys:
-                    cancelled = True
+                if _real_stream_active():
+                    yielded_for_stream = True
                     break
                 if not chunk:
                     continue
@@ -284,14 +291,26 @@ async def _run_download(item: DownloadItem) -> None:
                 if now - last_flush >= 1.5:
                     last_flush = now
                     await ls.upsert_doc(item.key, {"progress_bytes": written})
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
         try:
             await gen.aclose()
         except Exception:
             pass
+        if cancelled or yielded_for_stream:
+            ls._remove_file_quiet(part_path)
+
+    if yielded_for_stream:
+        await ls.delete_local_file(item.key)
+        if item.key not in _queued_keys:
+            _queue.appendleft(item)
+            _queued_keys.add(item.key)
+        await asyncio.sleep(10.0)
+        return
 
     if cancelled:
-        ls._remove_file_quiet(part_path)
         await ls.delete_local_file(item.key)
         await _notify_dm(
             item.reply_chat_id,
@@ -333,16 +352,21 @@ async def _run_download(item: DownloadItem) -> None:
 
 def cancel_local_downloads(key: Optional[str] = None) -> int:
     """Cancel a specific download by key, or all active/queued downloads when key is None."""
-    global _cancel_all
     if key is None:
-        _cancel_all = True
-        dropped = len(_queue) + (1 if _current is not None else 0)
+        dropped = len(_queue)
         _queue.clear()
         _queued_keys.clear()
+        if _current is not None:
+            _cancel_keys.add(_current["key"])
+            dropped += 1
+        if _active_task is not None and not _active_task.done():
+            _active_task.cancel()
         return dropped
     count = 0
     if _current and _current.get("key") == key:
         _cancel_keys.add(key)
+        if _active_task is not None and not _active_task.done():
+            _active_task.cancel()
         count += 1
     kept = deque()
     while _queue:
@@ -359,6 +383,11 @@ def cancel_local_downloads(key: Optional[str] = None) -> int:
 async def clear_local_downloads(*, include_pinned: bool = False) -> dict:
     """Cancel active downloads and remove stored files from disk + Mongo."""
     cancelled = cancel_local_downloads(None)
+    if _active_task is not None and not _active_task.done():
+        try:
+            await asyncio.wait_for(asyncio.shield(_active_task), timeout=2.0)
+        except Exception:
+            pass
     docs = await ls.list_local_files(limit=0)
     deleted = 0
     freed_bytes = 0

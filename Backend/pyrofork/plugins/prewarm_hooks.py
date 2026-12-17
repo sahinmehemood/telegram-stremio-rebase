@@ -33,12 +33,14 @@ _cancel_current = False
 _current_item = None
 _warmed_keys: set = set()
 _MAX_TRACKED_KEYS = 8192
+_clear_generation = 0
 STATS = {"last_warm_ts": 0.0, "warms_completed": 0}
 
 
 def clear_prewarm() -> dict:
     """Cancel active/queued warms, reset prewarm stats, and evict prewarmed chunks."""
-    global _cancel_current
+    global _cancel_current, _clear_generation
+    _clear_generation += 1
     _cancel_current = True
     dropped = _planner.reset()
     STATS["last_warm_ts"] = 0.0
@@ -124,15 +126,22 @@ async def _notify_dm(item: pw.WarmItem, text: str) -> None:
 
 
 async def _run_warm(item: pw.WarmItem) -> None:
+    start_gen = _clear_generation
     policy = _policy()
     if not policy.enabled or not sb.get_policy().enabled or _cancel_current:
-        _planner.complete(item, 0.0)
+        if start_gen == _clear_generation:
+            _planner.complete(item, 0.0)
         return
     if _real_stream_active():
-        _planner.requeue(item)
+        if start_gen == _clear_generation:
+            _planner.requeue(item)
         await asyncio.sleep(10)
         return
     fetched_mb, aborted = await _fetch_into_cache(item, policy)
+    if start_gen != _clear_generation:
+        # Clear Pre-Warm happened while this warm was shutting down; keep cleared state clean
+        _planner.complete(item, 0.0)
+        return
     _planner.complete(item, fetched_mb)
     if aborted:
         await _notify_dm(
@@ -187,15 +196,21 @@ async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tupl
     fetched = 0
     aborted = False
     media_id = getattr(file_id, "media_id", None)
+    start_gen = _clear_generation
     for offset, part_count in plan:
-        if _cancel_current or _real_stream_active():
+        if _cancel_current or start_gen != _clear_generation or _real_stream_active():
             aborted = True
             break
+        item_keys = []
         if media_id is not None:
             for idx_part in range(part_count):
-                if len(_warmed_keys) >= _MAX_TRACKED_KEYS:
-                    break
-                _warmed_keys.add((media_id, pw.CHUNK_SIZE, offset + idx_part * pw.CHUNK_SIZE))
+                abs_off = offset + idx_part * pw.CHUNK_SIZE
+                pos = ("chunk", abs_off // pw.CHUNK_SIZE)
+                ck = sb.cache_key(media_id, pw.CHUNK_SIZE, pos)
+                if ck is not None:
+                    item_keys.append(ck)
+                    if len(_warmed_keys) < _MAX_TRACKED_KEYS:
+                        _warmed_keys.add(ck)
         gen = await streamer.prefetch_stream(
             file_id=file_id, client_index=index, offset=offset,
             first_part_cut=0, last_part_cut=pw.CHUNK_SIZE,
@@ -208,7 +223,7 @@ async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tupl
         try:
             async for chunk in gen:
                 fetched += len(chunk)
-                if _cancel_current or _real_stream_active():
+                if _cancel_current or start_gen != _clear_generation or _real_stream_active():
                     aborted = True
                     break
         finally:
@@ -216,6 +231,8 @@ async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tupl
                 await gen.aclose()
             except Exception:
                 pass
+            if start_gen != _clear_generation and item_keys:
+                sb.get_cache().delete_many(item_keys)
         if aborted:
             break
     return fetched / pw.MiB, aborted
@@ -249,7 +266,8 @@ async def prewarm_command(client: Client, message: Message):
 
     if args and args[0] == "cancel":
         _cancel_current = True
-        dropped = _planner.cancel_all()
+        active_key = _current_item.key if _current_item is not None else None
+        dropped = _planner.cancel_all(active_key=active_key)
         await message.reply_text(
             f"🛑 Pre-Warm cancelled ({dropped} queued item{'s' if dropped != 1 else ''} cleared).",
             quote=True,

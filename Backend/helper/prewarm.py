@@ -148,10 +148,12 @@ class WarmPlanner:
         if actual_mb > 0:
             self._warmed_today += 1
 
-    def cancel_all(self) -> int:
+    def cancel_all(self, active_key: Optional[Tuple[int, int]] = None) -> int:
         count = len(self._queue)
         self._queue.clear()
         self._active_keys.clear()
+        if active_key is not None:
+            self._active_keys.add(active_key)
         return count
 
     def reset(self) -> int:

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pyrogram import Client, enums, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -42,20 +42,25 @@ async def send_start_message(client: Client, message: Message):
             )
             return
 
-        #----- Subscription mode: verify active subscription, else offer plans
+        #----- Subscription mode: owner always has access; verify active subscription or token grant for others
         user = await db.get_user(user_id)
         now = datetime.utcnow()
 
-        is_active = db.is_subscription_active(user, now)
+        is_active = (user_id == Telegram.OWNER_ID) or db.is_subscription_active(user, now)
         if not is_active and user and user.get("subscription_status") == "active":
             await db.mark_user_expired(user_id)
 
-        #----- Honour a manual token grant (never-expires or a future token expiry)
+        #----- Honour admin flag, never-expires, or future token expiry
         if not is_active:
             token_doc = await db.get_api_token_by_user(user_id)
-            if token_doc and (token_doc.get("subscription_exempt")
-                              or (token_doc.get("expires_at") and token_doc["expires_at"] > now)):
-                is_active = True
+            if token_doc:
+                exp = token_doc.get("expires_at")
+                exp_valid = False
+                if exp is not None:
+                    ref = datetime.now(timezone.utc) if getattr(exp, "tzinfo", None) is not None else now
+                    exp_valid = exp > ref
+                if token_doc.get("is_admin") or token_doc.get("subscription_exempt") or exp_valid:
+                    is_active = True
 
         if not is_active:
             plans = await db.get_subscription_plans()

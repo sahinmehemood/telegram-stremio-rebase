@@ -164,7 +164,7 @@ def _forward_channel(message):
 
 
 def build_link(base_url: str, token: str, encoded: str, name: str) -> str:
-    return f"{base_url}/dl/{token}/{encoded}/{quote(name)}"
+    return f"{base_url}/dl/{token}/{encoded}/{quote(str(name), safe='')}"
 
 
 def _stream_bases(*, force_lan: bool = False):
@@ -184,7 +184,10 @@ def _stream_bases(*, force_lan: bool = False):
 
 
 def _links_for(token: str, encoded: str, name: str, *, force_lan: bool = False) -> list[tuple[str, str]]:
-    return [(lbl, build_link(base, token, encoded, name)) for lbl, base in _stream_bases(force_lan=force_lan)]
+    bases = _stream_bases(force_lan=force_lan)
+    non_empty = [(lbl, base) for lbl, base in bases if base]
+    chosen = non_empty or bases
+    return [(lbl, build_link(base, token, encoded, name)) for lbl, base in chosen]
 
 
 def _format_links_block(links: list[tuple[str, str]]) -> str:
@@ -480,27 +483,38 @@ async def _pool_auto(client: Client, message: Message, dl_id: int) -> None:
 
     if media_of(message) is None:
         return
+
+    # Claim the burst window BEFORE awaiting network/RPC so concurrent album updates queue instead of racing
+    window = {
+        "sent": [],
+        "held": [],
+        "client": client, "token": token, "dl_id": dl_id,
+        "task": None,
+    }
+    _batch_windows[user_id] = window
     try:
         info = await _pool_and_link(client, message, token, dl_id)
     except Exception as e:
+        if not window["held"]:
+            _batch_windows.pop(user_id, None)
+        else:
+            window["task"] = asyncio.create_task(_batch_timer(user_id))
         await message.reply_text(
             _pool_copy_error_reply(e),
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
         return
+    window["sent"].append((info["name"], info["link"], info.get("links") or [("", info["link"])]))
+    task = window.get("task")
+    if task is None or task.done():
+        window["task"] = asyncio.create_task(_batch_timer(user_id))
     await message.reply_text(
-        _format_pool_reply(info["name"], info["size"], info["link"], info["pooled"]),
+        _format_pool_reply(info["name"], info["size"], info.get("links") or info["link"], info["pooled"]),
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
     )
-    _batch_windows[user_id] = {
-        "sent": [(info["name"], info["link"])],
-        "held": [],
-        "client": client, "token": token, "dl_id": dl_id,
-        "task": asyncio.create_task(_batch_timer(user_id)),
-    }
 
 
 async def _batch_timer(user_id: int) -> None:
@@ -516,9 +530,12 @@ async def _flush_batch(user_id: int) -> None:
     if not window or not window["held"]:
         return
     client, token, dl_id = window["client"], window["token"], window["dl_id"]
-    lines, links = [], list(window["sent"])
-    for name, link in window["sent"]:
-        lines.append(f"📄 <code>{escape(name)}</code>\n<code>{link}</code>")
+    lines, links = [], []
+    for entry in window["sent"]:
+        name, link = entry[0], entry[1]
+        entry_links = entry[2] if len(entry) > 2 else [("", link)]
+        links.append((name, link))
+        lines.append(f"📄 <code>{escape(name)}</code>\n{_format_links_block(entry_links)}")
     for target in window["held"]:
         media = media_of(target)
         if media is None:
@@ -532,9 +549,10 @@ async def _flush_batch(user_id: int) -> None:
                 f"{escape(_copy_error_hint(e))}")
             continue
         links.append((info["name"], info["link"]))
+        entry_links = info.get("links") or [("", info["link"])]
         lines.append(
             f"📄 <code>{escape(info['name'])}</code> ({human_size(info['size'])})"
-            f"{' · already pooled' if info['pooled'] else ''}\n<code>{info['link']}</code>")
+            f"{' · already pooled' if info['pooled'] else ''}\n{_format_links_block(entry_links)}")
     if not lines:
         return
     anchor = window["held"][0]

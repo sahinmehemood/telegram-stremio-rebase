@@ -68,50 +68,56 @@ class ByteStreamer:
     CLEAN_INTERVAL = 30 * 60
     _instances: Dict[int, "ByteStreamer"] = {}
 
-    def __init__(self, client: Client, client_index: int = -1):
+    def __init__(self, client: Client, client_index: int = -1, *, prewarm: bool = True):
         self.client = client
         self.client_index = client_index
         self._file_id_cache = BoundedDict(2000)
         self._session_lock = asyncio.Lock()
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
-        asyncio.create_task(self._clean_cache())
-        asyncio.create_task(self._prewarm_sessions())
+        self._clean_task = asyncio.create_task(self._clean_cache())
+        self._prewarm_task = asyncio.create_task(self._prewarm_sessions()) if prewarm else None
         _ensure_stale_cleaner()
+
+    def close(self) -> None:
+        for task in (self._clean_task, self._prewarm_task):
+            if task is not None and not task.done():
+                task.cancel()
 
     async def _prewarm_sessions(self):
         common_dcs = [1, 2, 4, 5]
         test_mode = await self.client.storage.test_mode()
         current_dc = await self.client.storage.dc_id()
         for dc in common_dcs:
-            if dc in self.client.media_sessions:
-                continue
-            try:
-                auth_key = await self.client.storage.auth_key() if dc == current_dc else await Auth(self.client, dc, test_mode).create()
-                session = Session(self.client, dc, auth_key, test_mode, is_media=True)
-                session.no_updates = True
-                session.timeout = 30
-                session.sleep_threshold = 60
-                await session.start()
-                imported = dc == current_dc
-                for _ in range(0 if imported else 6):
-                    try:
-                        exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
-                        await session.send(raw.functions.auth.ImportAuthorization(id=exported.id,bytes=exported.bytes,))
-                        imported = True
-                        break
-                    except AuthBytesInvalid:
-                        await asyncio.sleep(0.5)
-                    except OSError:
-                        await asyncio.sleep(1)
-                    except Exception:
-                        break
-                if imported and dc not in self.client.media_sessions:
-                    self.client.media_sessions[dc] = session
-                else:
-                    await session.stop()
-            except Exception:
-                continue
+            async with self._session_lock:
+                if dc in self.client.media_sessions:
+                    continue
+                try:
+                    auth_key = await self.client.storage.auth_key() if dc == current_dc else await Auth(self.client, dc, test_mode).create()
+                    session = Session(self.client, dc, auth_key, test_mode, is_media=True)
+                    session.no_updates = True
+                    session.timeout = 30
+                    session.sleep_threshold = 60
+                    await session.start()
+                    imported = dc == current_dc
+                    for _ in range(0 if imported else 6):
+                        try:
+                            exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
+                            await session.send(raw.functions.auth.ImportAuthorization(id=exported.id,bytes=exported.bytes,))
+                            imported = True
+                            break
+                        except AuthBytesInvalid:
+                            await asyncio.sleep(0.5)
+                        except OSError:
+                            await asyncio.sleep(1)
+                        except Exception:
+                            break
+                    if imported and dc not in self.client.media_sessions:
+                        self.client.media_sessions[dc] = session
+                    else:
+                        await session.stop()
+                except Exception:
+                    continue
 
     #----- Fetch (and cache) Telegram FileId properties for a message
     async def get_file_properties(self, chat_id: int, message_id: int) -> FileId:
@@ -520,15 +526,22 @@ class ByteStreamer:
             await session.start()
 
             if dc != current_dc:
+                imported = False
                 for _ in range(6):
                     try:
                         exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
                         await session.send(raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes))
+                        imported = True
                         break
                     except AuthBytesInvalid:
                         await asyncio.sleep(0.5)
                     except OSError:
                         await asyncio.sleep(1)
+                    except Exception:
+                        break
+                if not imported:
+                    await session.stop()
+                    raise ConnectionError(f"Failed to authorize media session on DC {dc}")
 
             self.client.media_sessions[dc] = session
             return session
@@ -573,8 +586,9 @@ async def _speed_test_single_client(
         "bytes_downloaded": 0,
         "error": None,
     }
+    streamer = None
     try:
-        streamer = ByteStreamer(client)
+        streamer = ByteStreamer(client, prewarm=False)
         file_id = await streamer.get_file_properties(chat_id, message_id)
 
         media_session = await streamer._get_media_session(file_id)
@@ -603,10 +617,15 @@ async def _speed_test_single_client(
         
         async def fetch_chunk_worker():
             nonlocal total_bytes, last_progress_time, eof_reached
-            while not queue.empty() and not eof_reached:
-                offset = queue.get_nowait()
+            while True:
+                try:
+                    offset = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
                 fetch_size = min(chunk_size, TEST_CHUNK_SIZE - offset)
                 try:
+                    if eof_reached:
+                        continue
                     r = await asyncio.wait_for(
                         media_session.send(
                             raw.functions.upload.GetFile(
@@ -673,6 +692,9 @@ async def _speed_test_single_client(
     except Exception as exc:
         result["error"] = str(exc)
         LOGGER.warning("Speed test failed for client %s (DC %s): %s", client_index, dc_id, exc)
+    finally:
+        if streamer is not None:
+            streamer.close()
 
     return result
 

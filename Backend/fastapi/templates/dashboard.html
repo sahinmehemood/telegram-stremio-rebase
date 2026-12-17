@@ -442,7 +442,7 @@
                 if (elBotCount) elBotCount.innerText = stats.connected_bots ?? 0;
 
                 const elLive = document.getElementById('sys-live-streams');
-                if (elLive) elLive.innerText = stats.total_active_streams ?? 0;
+                if (elLive && stats.total_active_streams !== undefined) elLive.innerText = stats.total_active_streams;
 
                 const elVersion = document.getElementById('sys-version');
                 if (elVersion) elVersion.innerText = 'v' + (stats.version || '1.0.0');

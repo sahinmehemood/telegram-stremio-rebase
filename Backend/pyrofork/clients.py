@@ -85,7 +85,7 @@ async def initialize_clients() -> None:
     tasks = [create_task(start_client(i, token)) for i, token in all_tokens.items()]
     results = await gather(*tasks)
 
-    started = {client_id: client for client_id, client in results if client}
+    started = {res[0]: res[1] for res in results if res}
     multi_clients.update(started)
     for client_id, token in all_tokens.items():
         if client_id in started:
@@ -113,7 +113,7 @@ async def reload_multi_token_clients() -> dict:
     if to_start:
         tasks = [create_task(start_client(cid, tok)) for cid, tok in to_start.items()]
         results = await gather(*tasks)
-        started = {cid: client for cid, client in results if client}
+        started = {res[0]: res[1] for res in results if res}
         multi_clients.update(started)
         for cid, tok in to_start.items():
             if cid in started:
