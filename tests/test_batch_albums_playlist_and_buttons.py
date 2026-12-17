@@ -1,0 +1,224 @@
+"""Tests for multi-file album /dl, hosted MX Player .m3u playlist, expandable quotes, and inline buttons."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_album_playlist_hosted_m3u_and_inline_callbacks_in_subprocess():
+    env = dict(os.environ)
+    env["DATABASE"] = "mongodb://127.0.0.1:27017/dbFyvio,mongodb://127.0.0.1:27018/dbFyvio"
+    env["API_ID"] = "12345"
+    env["API_HASH"] = "test"
+    env["BOT_TOKEN"] = "123:abc"
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+
+    script = r'''
+import asyncio
+from types import SimpleNamespace
+
+from pyrogram import enums
+from pyrogram.parser.html import HTML as PyroHTML
+from Backend import db
+from Backend.config import Telegram
+from Backend.helper import local_storage as ls
+from Backend.helper.settings_manager import Settings, SettingsManager
+from Backend.fastapi.routes import stream_routes
+from Backend.pyrofork import bot as botmod
+from Backend.pyrofork.plugins import dl_link, local_download_hooks, prewarm_hooks
+
+Telegram.OWNER_ID = 111
+botmod.Userbot = None
+SettingsManager._current = Settings({
+    "base_url": "https://box.ts.net:8000",
+    "lan_base_url": "http://192.168.1.50:8000",
+    "lan_mode": "both",
+    "dl_channel_id": "-100999000111",
+    "local_dl_enabled": True,
+    "prewarm_enabled": True,
+    "buffer_enabled": True,
+})
+
+# 1) Verify Pyrofork HTML parser in main() cleanly (HTML.parse is async!)
+
+# 2) Verify natural_sort_key orders Ep 1..Ep 10 properly
+names = ["Show E10.mkv", "Show E2.mkv", "Show E1.mkv", "Show S01E05.mkv"]
+ordered = sorted(names, key=lambda n: ls.natural_sort_key(n, 0))
+assert ordered == ["Show E1.mkv", "Show E2.mkv", "Show S01E05.mkv", "Show E10.mkv"], ordered
+
+# 3) Fake DB + Client + Media Group (5 files arriving unsorted)
+class _Coll:
+    def __init__(self):
+        self.docs = {}
+    async def find_one(self, q):
+        if "_id" in q:
+            return dict(self.docs[q["_id"]]) if q["_id"] in self.docs else None
+        for d in self.docs.values():
+            if all(d.get(k) == v for k, v in q.items()):
+                return dict(d)
+        return None
+    async def update_one(self, flt, upd, upsert=False):
+        k = flt["_id"]
+        d = self.docs.get(k)
+        if d is None:
+            if not upsert:
+                return SimpleNamespace(modified_count=0)
+            d = {"_id": k, **(upd.get("$setOnInsert") or {})}
+        d.update(upd.get("$set") or {})
+        self.docs[k] = d
+        return SimpleNamespace(modified_count=1)
+    async def delete_one(self, flt):
+        self.docs.pop(flt.get("_id"), None)
+        return SimpleNamespace(deleted_count=1)
+    async def delete_many(self, flt):
+        n = len(self.docs)
+        self.docs.clear()
+        return SimpleNamespace(deleted_count=n)
+    def find(self, q=None):
+        docs = [dict(d) for d in self.docs.values()]
+        class _Cur:
+            def __init__(self, items): self._it = iter(items)
+            def __aiter__(self): return self
+            async def __anext__(self):
+                try: return next(self._it)
+                except StopIteration: raise StopAsyncIteration
+        return _Cur(docs)
+
+db.dbs = {"tracking": {
+    "dl_link_map": _Coll(),
+    "local_media_map": _Coll(),
+    "dl_playlists": _Coll(),
+}}
+async def _tok(uid, name=None):
+    return "TOK111" if uid == 111 else None
+dl_link.resolve_token = _tok
+
+class _FakeClient:
+    def __init__(self):
+        self.me = SimpleNamespace(id=999, username="testbot")
+        self.copy_seq = 500
+        self.album = []
+    async def copy_message(self, chat_id, from_chat_id, message_id):
+        self.copy_seq += 1
+        return SimpleNamespace(id=self.copy_seq)
+    async def get_media_group(self, chat_id, msg_id):
+        return list(self.album)
+
+class _Msg:
+    def __init__(self, mid, doc=None, reply_to=None, media_group_id=None):
+        self.id = mid
+        self.from_user = SimpleNamespace(id=111, first_name="Yan", username="yan")
+        self.chat = SimpleNamespace(id=111)
+        self.document = doc
+        self.video = None
+        self.reply_to_message = reply_to
+        self.media_group_id = media_group_id
+        self.command = None
+        self.replies = []
+        self.docs = []
+        self.edits = []
+        self.text = ""
+    async def reply_text(self, text, **kw):
+        self.replies.append((text, kw))
+        m = _Msg(self.id + 1000, reply_to=self.reply_to_message)
+        m.text = text
+        return m
+    async def reply_document(self, data, **kw):
+        self.docs.append((data.getvalue().decode("utf-8"), kw))
+    async def edit_text(self, text, **kw):
+        self.text = text
+        self.edits.append((text, kw))
+    async def edit_reply_markup(self, markup):
+        self.edits.append(("MARKUP", markup))
+
+async def main():
+    parsed = await PyroHTML(None).parse("<b>Batch</b>\n<blockquote expandable>Line 1\nLine 2</blockquote>")
+    assert "Batch" in parsed["message"] and parsed.get("entities")
+    client = _FakeClient()
+    album_msgs = [
+        _Msg(10 + i, doc=SimpleNamespace(file_name=f"Anime Ep {5 - i}.mkv", file_size=1000 + i, file_unique_id=f"U{i}"), media_group_id="MG1")
+        for i in range(5)
+    ]
+    client.album = album_msgs
+
+    # Reply /dl to 1st file of the 5-file grouped album -> expects ALL 5 links sorted E1..E5 + hosted .m3u URL!
+    cmd_msg = _Msg(99, reply_to=album_msgs[0])
+    cmd_msg.command = ["dl"]
+    await dl_link.dl_command(client, cmd_msg)
+    assert len(cmd_msg.replies) == 1
+    batch_text, batch_kw = cmd_msg.replies[0]
+    for ep in range(1, 6):
+        assert f"Anime Ep {ep}.mkv" in batch_text, batch_text
+    assert batch_text.index("Anime Ep 1.mkv") < batch_text.index("Anime Ep 5.mkv")
+    assert "<blockquote expandable>" in batch_text
+    assert "/dl/TOK111/playlist/" in batch_text
+    markup = batch_kw.get("reply_markup")
+    assert markup is not None and len(markup.inline_keyboard) == 1
+    assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0])
+
+    # Extract batch_id and hit FastAPI hosted playlist route with LAN vs Tailnet Host headers
+    import re
+    m = re.search(r"/dl/TOK111/playlist/([A-Za-z0-9]+)\.m3u", batch_text)
+    assert m, batch_text
+    batch_id = m.group(1)
+
+    req_lan = SimpleNamespace(method="GET", headers={"host": "192.168.1.50:8000"})
+    resp_lan = await stream_routes.playlist_handler(req_lan, "TOK111", batch_id, route="", token_data={"is_admin": True})
+    assert resp_lan.status_code == 200
+    assert resp_lan.media_type.startswith("audio/x-mpegurl")
+    body_lan = resp_lan.body.decode("utf-8")
+    assert body_lan.startswith("#EXTM3U\r\n") and body_lan.count("#EXTINF:-1,") == 5
+    assert "http://192.168.1.50:8000/dl/TOK111/" in body_lan
+    assert "Anime%20Ep%201.mkv" in body_lan
+
+    req_tail = SimpleNamespace(method="GET", headers={"host": "box.ts.net:8000"})
+    resp_tail = await stream_routes.playlist_handler(req_tail, "TOK111", batch_id, route="", token_data={"is_admin": True})
+    body_tail = resp_tail.body.decode("utf-8")
+    assert "https://box.ts.net:8000/dl/TOK111/" in body_tail
+
+    # Verify _chunk_blocks safely splits 25-file batch below Telegram 4096 limit
+    huge_blocks = [f"📄 <code>Show E{i:02d}.mkv</code>\n<code>https://box.ts.net:8000/dl/TOK111/VERYLONGENCODEDPAYLOADSTRING{i:02d}/Show%20E{i:02d}.mkv</code>" * 2 for i in range(1, 26)]
+    chunks = dl_link._chunk_blocks("🔗 <b>Batch · 25 links</b>", huge_blocks, "\n\n<i>footer</i>", max_chars=3500)
+    assert len(chunks) >= 2 and all(len(c) <= 3800 for c in chunks), [len(c) for c in chunks]
+
+    # Verify inline callbacks: rt (route toggle), wm (prewarm), rb (batch route toggle), unauthorized ignored
+    single_msg = _Msg(200, reply_to=album_msgs[0])
+    single_msg.text = "initial"
+    answers = []
+    class _CQ:
+        def __init__(self, uid, data, m):
+            self.from_user = SimpleNamespace(id=uid, first_name="Yan", username="yan")
+            self.data = data
+            self.message = m
+        async def answer(self, text="", show_alert=False):
+            answers.append((text, show_alert))
+
+    await local_download_hooks.dlact_callback(client, _CQ(999, "dlact:wm:-100999000111:501", single_msg))
+    assert answers[-1][0] == "Not authorized"
+
+    await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:rt:-100999000111:501:lan", single_msg))
+    assert "http://192.168.1.50:8000/dl/TOK111/" in single_msg.text
+    assert answers[-1][0] == "Route: LAN"
+
+    batch_msg = _Msg(201)
+    batch_msg.text = batch_text
+    await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{batch_id}:tailnet", batch_msg))
+    assert "https://box.ts.net:8000/dl/TOK111/" in batch_msg.text
+    assert answers[-1][0] == "Route: TAILNET"
+
+asyncio.run(main())
+print("BATCH ALBUMS + M3U + INLINE CALLBACKS OK")
+'''
+    proc = subprocess.run(
+        [sys.executable, "-u", "-c", script],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert "BATCH ALBUMS + M3U + INLINE CALLBACKS OK" in proc.stdout

@@ -16,13 +16,14 @@ import asyncio
 import ipaddress
 import os
 import re
+import secrets
 import socket
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiofiles
 
@@ -458,3 +459,123 @@ async def iter_local_file(file_path: str, start: int, end: int, chunk_size: int 
                 break
             remaining -= len(data)
             yield data
+
+
+# ── Batch Playlists (.m3u) & Natural Episode Ordering ─────────────────────────
+
+_MEMORY_PLAYLISTS: Dict[str, dict] = {}
+_MAX_MEMORY_PLAYLISTS = 256
+_EP_PATTERN = re.compile(r"(?:[Ss](\d+)[ ._-]*[Ee](\d+)|(?:^|\W)[Ee][Pp]?\.?\s*(\d{1,4})(?=\W|$))")
+
+
+def natural_sort_key(name: str, msg_id: int = 0) -> Tuple[int, int, int, str]:
+    """Order files naturally by S/E number (S01E02 < S01E10), falling back to msg_id."""
+    text = str(name or "")
+    m = _EP_PATTERN.search(text)
+    if m:
+        if m.group(1) is not None and m.group(2) is not None:
+            return (0, int(m.group(1)), int(m.group(2)), text.lower())
+        if m.group(3) is not None:
+            return (0, 1, int(m.group(3)), text.lower())
+    return (1, 0, int(msg_id or 0), text.lower())
+
+
+def render_m3u(entries: List[Tuple[str, str]]) -> str:
+    """Standard UTF-8 CRLF #EXTM3U playlist cleanly accepted by MX Player Pro."""
+    lines = ["#EXTM3U"]
+    for name, link in entries:
+        safe = " ".join(str(name).replace(",", " ").splitlines()).strip() or "file"
+        lines.append(f"#EXTINF:-1,{safe}")
+        lines.append(str(link).strip())
+    return "\r\n".join(lines) + "\r\n"
+
+
+def resolve_request_base_url(request: Any, settings: Any, route_override: str = "") -> str:
+    """Pick matching base_url for hosted .m3u playlist entries based on route or Host header."""
+    tail_url = str(getattr(settings, "base_url", "") or "").rstrip("/")
+    lan_url = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
+    mode = str(getattr(settings, "lan_mode", "tailnet") or "tailnet").lower()
+    ro = str(route_override or "").strip().lower()
+    if ro == "lan" and lan_url:
+        return lan_url
+    if ro == "tailnet" and tail_url:
+        return tail_url
+
+    req_host = ""
+    try:
+        req_host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+    except Exception:
+        req_host = ""
+    if req_host:
+        if lan_url and (urlparse(lan_url).hostname or "").lower() == req_host:
+            return lan_url
+        if tail_url and (urlparse(tail_url).hostname or "").lower() == req_host:
+            return lan_url if (mode == "lan" and lan_url) else tail_url
+        if _is_lan_ipv4(req_host) and lan_url:
+            return lan_url
+    return (lan_url if (mode in ("lan", "both") and lan_url) else "") or tail_url or lan_url
+
+
+def _playlist_coll():
+    try:
+        from Backend import db
+        tracking = (getattr(db, "dbs", None) or {}).get("tracking")
+        return tracking["dl_playlists"] if tracking is not None else None
+    except Exception:
+        return None
+
+
+async def save_playlist(entries: List[dict], ttl_days: int = 7) -> str:
+    """Persist a batch playlist snapshot in tracking.dl_playlists (+ memory fallback)."""
+    batch_id = secrets.token_urlsafe(8).replace("-", "").replace("_", "")[:10] or secrets.token_hex(5)
+    now = time.time()
+    doc = {
+        "_id": batch_id,
+        "entries": list(entries),
+        "created_at": now,
+    }
+    _MEMORY_PLAYLISTS[batch_id] = doc
+    if len(_MEMORY_PLAYLISTS) > _MAX_MEMORY_PLAYLISTS:
+        oldest = sorted(_MEMORY_PLAYLISTS.items(), key=lambda kv: kv[1].get("created_at", 0))
+        for k, _v in oldest[: len(_MEMORY_PLAYLISTS) - _MAX_MEMORY_PLAYLISTS]:
+            _MEMORY_PLAYLISTS.pop(k, None)
+
+    coll = _playlist_coll()
+    if coll is not None:
+        try:
+            await coll.update_one({"_id": batch_id}, {"$set": doc}, upsert=True)
+            if ttl_days > 0:
+                cutoff = now - ttl_days * 86400
+                if hasattr(coll, "delete_many"):
+                    await coll.delete_many({"created_at": {"$lt": cutoff}})
+        except Exception as exc:
+            LOGGER.debug(f"[PLAYLIST] save_playlist failed: {exc}")
+    return batch_id
+
+
+async def get_playlist(batch_id: str) -> Optional[dict]:
+    if not batch_id:
+        return None
+    coll = _playlist_coll()
+    if coll is not None:
+        try:
+            doc = await coll.find_one({"_id": batch_id})
+            if doc is not None:
+                return doc
+        except Exception:
+            pass
+    return _MEMORY_PLAYLISTS.get(batch_id)
+
+
+async def clear_playlists() -> int:
+    count = len(_MEMORY_PLAYLISTS)
+    _MEMORY_PLAYLISTS.clear()
+    coll = _playlist_coll()
+    if coll is not None:
+        try:
+            if hasattr(coll, "delete_many"):
+                res = await coll.delete_many({})
+                return int(getattr(res, "deleted_count", count))
+        except Exception:
+            pass
+    return count

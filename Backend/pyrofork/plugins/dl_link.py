@@ -406,9 +406,159 @@ def _copy_error_hint(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _natural_sort_key(name: str, msg_id: int = 0):
+    try:
+        from Backend.helper.local_storage import natural_sort_key
+        return natural_sort_key(name, msg_id)
+    except Exception:
+        return (1, 0, int(msg_id or 0), str(name or "").lower())
+
+
+def _chunk_blocks(header: str, blocks: list[str], footer: str = "", max_chars: int = 3500) -> list[str]:
+    """Split link blocks into <=3500-char messages so large batches never hit Telegram's 4096 limit."""
+    out = []
+    cur = []
+    cur_len = len(header) + len(footer) + 32
+    for blk in blocks:
+        add_len = len(blk) + 2
+        if cur and cur_len + add_len > max_chars:
+            out.append("\n\n".join(cur))
+            cur = [blk]
+            cur_len = len(blk) + 32
+        else:
+            cur.append(blk)
+            cur_len += add_len
+    if cur:
+        out.append("\n\n".join(cur))
+    if not out:
+        return [header + footer]
+    if len(out) == 1:
+        body = f"<blockquote>{out[0]}</blockquote>" if len(blocks) >= 3 else out[0]
+        return [f"{header}\n\n{body}{footer}"]
+    res = []
+    for idx, chunk in enumerate(out):
+        head = f"{header} ({idx + 1}/{len(out)})\n\n" if idx == 0 else f"🔗 <b>Batch cont. ({idx + 1}/{len(out)})</b>\n\n"
+        tail = footer if idx == len(out) - 1 else ""
+        body = f"<blockquote expandable>{chunk}</blockquote>" if len(blocks) >= 3 else chunk
+        res.append(f"{head}{body}{tail}")
+    return res
+
+
+def _single_markup(chat_id: int, msg_id: int, route: str = ""):
+    try:
+        from Backend.pyrofork.plugins.local_download_hooks import build_single_dl_markup
+        return build_single_dl_markup(chat_id, msg_id, active_route=route)
+    except Exception:
+        return None
+
+
+def _batch_markup(batch_id: str, route: str = ""):
+    try:
+        from Backend.pyrofork.plugins.local_download_hooks import build_batch_dl_markup
+        return build_batch_dl_markup(batch_id, active_route=route)
+    except Exception:
+        return None
+
+
+async def _get_album_targets(client: Client, target: Message) -> list[Message]:
+    """Expand a grouped album bubble via get_media_group, falling back cleanly to [target]."""
+    if getattr(target, "media_group_id", None) and hasattr(client, "get_media_group"):
+        try:
+            grp = await client.get_media_group(target.chat.id, target.id)
+            media_msgs = [m for m in (grp or []) if media_of(m) is not None]
+            if media_msgs:
+                media_msgs.sort(key=lambda m: _natural_sort_key((media_of(m) or ("",))[0], getattr(m, "id", 0)))
+                return media_msgs
+        except Exception:
+            pass
+    return [target]
+
+
+async def _send_batch_summary(
+    anchor: Message,
+    token: str,
+    entries: list[dict],
+    mode_note: str,
+    *,
+    force_lan: bool = False,
+) -> None:
+    """Render and send chunked batch links + hosted MX Player .m3u URL + .m3u file."""
+    entries_sorted = sorted(entries, key=lambda e: _natural_sort_key(e.get("name", ""), e.get("src_msg_id", 0)))
+    blocks = []
+    m3u_pairs = []
+    playlist_items = []
+    for e in entries_sorted:
+        if e.get("error"):
+            blocks.append(f"⚠️ <code>{escape(e['name'])}</code> — {escape(e['error'])}")
+            continue
+        links = e["links"]
+        blocks.append(
+            f"📄 <code>{escape(e['name'])}</code> ({human_size(e['size'])})"
+            f"{' · already pooled' if e.get('pooled') else ''}\n{_format_links_block(links)}"
+        )
+        m3u_pairs.append((e["name"], links[0][1]))
+        playlist_items.append({
+            "name": e["name"],
+            "encoded": e["encoded"],
+            "chat_id": e.get("chat_id", 0),
+            "msg_id": e.get("msg_id", 0),
+            "size": e.get("size", 0),
+            "file_unique_id": e.get("file_unique_id"),
+        })
+
+    if not blocks:
+        return
+
+    batch_id = ""
+    playlist_line = ""
+    if len(playlist_items) >= 2:
+        try:
+            from Backend.helper.local_storage import save_playlist
+            batch_id = await save_playlist(playlist_items)
+        except Exception:
+            batch_id = ""
+        if batch_id:
+            bases = _stream_bases(force_lan=force_lan)
+            non_empty = [b for b in bases if b[1]]
+            chosen_bases = non_empty or bases
+            p_links = [
+                (lbl, f"{base}/dl/{token}/playlist/{batch_id}.m3u" if not lbl else f"{base}/dl/{token}/playlist/{batch_id}.m3u?route={lbl.lower()}")
+                for lbl, base in chosen_bases if base
+            ]
+            if p_links:
+                playlist_line = "\n\n🎵 <b>MX Player Playlist URL</b>\n" + _format_links_block(p_links)
+
+    header = f"🔗 <b>Batch · {len(m3u_pairs)} links</b>"
+    footer = f"{playlist_line}\n\n<i>{mode_note}</i>"
+    messages = _chunk_blocks(header, blocks, footer)
+    # Use <blockquote expandable> only on actual Telegram HTML (fallback plain inside unit test if needed)
+    markup = _batch_markup(batch_id) if batch_id else None
+    for idx, text in enumerate(messages):
+        if len(messages) == 1 and len(blocks) >= 3:
+            text = text.replace("<blockquote>", "<blockquote expandable>", 1)
+        kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
+        if markup is not None and idx == len(messages) - 1:
+            kw["reply_markup"] = markup
+        try:
+            await anchor.reply_text(text, **kw)
+        except Exception as exc:
+            LOGGER.warning(f"[DL] batch chunk reply failed: {exc}")
+
+    if len(m3u_pairs) >= 2:
+        try:
+            data = BytesIO(build_m3u(m3u_pairs).encode("utf-8"))
+            await anchor.reply_document(
+                data, file_name="dl-batch.m3u",
+                caption="🎵 Playlist (.m3u) · or paste the URL above in MX Player Network Stream",
+                quote=True,
+            )
+        except Exception as exc:
+            LOGGER.warning(f"[DL] batch m3u upload failed: {exc}")
+
+
 async def _pool_and_link(client: Client, target: Message, token: str,
                          dl_id: int, *, force_lan: bool = False):
-    """Pool `target` and build its link(s) -> {name, size, link, links, pooled}.
+    """Pool `target` and build its link(s) -> {name, size, encoded, chat_id, msg_id, file_unique_id, link, links, pooled}.
 
     Raises whatever the copy raised (callers format the failure);
     returns None when the target carries no media.
@@ -420,7 +570,18 @@ async def _pool_and_link(client: Client, target: Message, token: str,
     msg_id, pooled = await _pool_copy(client, target, dl_id)
     encoded = await encode_string(pool_payload(dl_id, msg_id))
     links = _links_for(token, encoded, name, force_lan=force_lan)
-    return {"name": name, "size": size, "link": links[0][1], "links": links, "pooled": pooled}
+    return {
+        "name": name,
+        "size": size,
+        "encoded": encoded,
+        "chat_id": int(dl_id),
+        "msg_id": int(msg_id),
+        "src_msg_id": getattr(target, "id", 0),
+        "file_unique_id": media_unique_id(target),
+        "link": links[0][1],
+        "links": links,
+        "pooled": pooled,
+    }
 
 
 async def _send_pool_link(client: Client, message: Message, target: Message,
@@ -437,11 +598,13 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
             parse_mode=enums.ParseMode.HTML,
         )
         return
+    markup = _single_markup(info["chat_id"], info["msg_id"])
+    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
+    if markup is not None:
+        kw["reply_markup"] = markup
     await message.reply_text(
         _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"]),
-        quote=True,
-        parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True,
+        **kw,
     )
 
 
@@ -451,7 +614,7 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
 # window (an album, a multi-part drop), they are held and answered
 # with ONE combined reply — every link, plus an .m3u playlist of
 # the whole batch. Singles never wait.
-BATCH_QUIET_S = 3.0
+BATCH_QUIET_S = 4.5
 _batch_windows: dict = {}
 
 
@@ -465,8 +628,45 @@ def build_m3u(entries) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def _pool_auto(client: Client, message: Message, dl_id: int) -> None:
-    """Auto-link entry in pool mode: instant for singles, batched for bursts."""
+async def _resolve_auto_entry(client: Client, target: Message, token: str, dl_id):
+    """Build normalized batch entry for Pool copy, DL-Channel forward, or Userbot mode."""
+    media = media_of(target)
+    if media is None:
+        return None
+    name, size = media
+    fwd = _forward_channel(target)
+    if dl_id is not None and fwd is not None and int(fwd[0]) == int(dl_id) and fwd[1]:
+        origin_msg_id = int(fwd[1])
+        await _dedupe_put(media_unique_id(target), origin_msg_id, name, size)
+        encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
+        links = _links_for(token, encoded, name)
+        return {
+            "name": name, "size": size, "encoded": encoded,
+            "chat_id": int(dl_id), "msg_id": origin_msg_id,
+            "src_msg_id": getattr(target, "id", 0),
+            "file_unique_id": media_unique_id(target),
+            "link": links[0][1], "links": links, "pooled": True,
+        }
+    if dl_id is not None:
+        return await _pool_and_link(client, target, token, dl_id)
+    if botmod.Userbot is None:
+        raise RuntimeError("No Userbot or DL Channel configured")
+    await _warm_userbot_peer(client)
+    bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
+    msg_id = await _resolve_userbot_msg_id(bot_id, target)
+    encoded = await encode_string(link_payload(bot_id, msg_id))
+    links = _links_for(token, encoded, name)
+    return {
+        "name": name, "size": size, "encoded": encoded,
+        "chat_id": int(bot_id), "msg_id": int(msg_id),
+        "src_msg_id": getattr(target, "id", 0),
+        "file_unique_id": media_unique_id(target),
+        "link": links[0][1], "links": links, "pooled": False,
+    }
+
+
+async def _pool_auto(client: Client, message: Message, dl_id) -> None:
+    """Auto-link entry: instant for singles, debounced batch + hosted M3U for multi-file bursts."""
     user_id, user_name = _user_identity(message)
     token = await resolve_token(user_id, user_name)
     if token is None:
@@ -484,7 +684,6 @@ async def _pool_auto(client: Client, message: Message, dl_id: int) -> None:
     if media_of(message) is None:
         return
 
-    # Claim the burst window BEFORE awaiting network/RPC so concurrent album updates queue instead of racing
     window = {
         "sent": [],
         "held": [],
@@ -493,28 +692,35 @@ async def _pool_auto(client: Client, message: Message, dl_id: int) -> None:
     }
     _batch_windows[user_id] = window
     try:
-        info = await _pool_and_link(client, message, token, dl_id)
+        info = await _resolve_auto_entry(client, message, token, dl_id)
     except Exception as e:
         if not window["held"]:
             _batch_windows.pop(user_id, None)
         else:
             window["task"] = asyncio.create_task(_batch_timer(user_id))
         await message.reply_text(
-            _pool_copy_error_reply(e),
+            _pool_copy_error_reply(e) if dl_id is not None else f"⚠️ {escape(str(e))}",
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
         return
-    window["sent"].append((info["name"], info["link"], info.get("links") or [("", info["link"])]))
+    window["sent"].append(info)
     task = window.get("task")
     if task is None or task.done():
         window["task"] = asyncio.create_task(_batch_timer(user_id))
-    await message.reply_text(
-        _format_pool_reply(info["name"], info["size"], info.get("links") or info["link"], info["pooled"]),
-        quote=True,
-        parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True,
-    )
+    markup = _single_markup(info["chat_id"], info["msg_id"])
+    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
+    if markup is not None:
+        kw["reply_markup"] = markup
+    if dl_id is not None:
+        reply_body = _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
+    else:
+        reply_body = (
+            f"📄 <code>{escape(info['name'])}</code> · <b>{human_size(info['size'])}</b>\n\n"
+            f"{_format_links_block(info['links'])}\n\n"
+            "<i>Userbot stream · keep link private</i>"
+        )
+    await message.reply_text(reply_body, **kw)
 
 
 async def _batch_timer(user_id: int) -> None:
@@ -530,60 +736,80 @@ async def _flush_batch(user_id: int) -> None:
     if not window or not window["held"]:
         return
     client, token, dl_id = window["client"], window["token"], window["dl_id"]
-    lines, links = [], []
-    for entry in window["sent"]:
-        name, link = entry[0], entry[1]
-        entry_links = entry[2] if len(entry) > 2 else [("", link)]
-        links.append((name, link))
-        lines.append(f"📄 <code>{escape(name)}</code>\n{_format_links_block(entry_links)}")
+    entries = list(window["sent"])
     for target in window["held"]:
         media = media_of(target)
         if media is None:
             continue
         name, size = media
         try:
-            info = await _pool_and_link(client, target, token, dl_id)
+            info = await _resolve_auto_entry(client, target, token, dl_id)
+            if info:
+                entries.append(info)
         except Exception as e:
-            lines.append(
-                f"⚠️ <code>{escape(name)}</code> — couldn't pool: "
-                f"{escape(_copy_error_hint(e))}")
-            continue
-        links.append((info["name"], info["link"]))
-        entry_links = info.get("links") or [("", info["link"])]
-        lines.append(
-            f"📄 <code>{escape(info['name'])}</code> ({human_size(info['size'])})"
-            f"{' · already pooled' if info['pooled'] else ''}\n{_format_links_block(entry_links)}")
-    if not lines:
+            entries.append({
+                "name": name, "size": size,
+                "src_msg_id": getattr(target, "id", 0),
+                "error": _copy_error_hint(e) if dl_id is not None else str(e),
+            })
+    if not entries:
         return
     anchor = window["held"][0]
-    try:
-        await anchor.reply_text(
-            f"🔗 <b>Batch · {len(links)} links</b>\n\n"
-            + "\n\n".join(lines)
-            + "\n\n<i>DL Channel · bot pool, userbot not used · keep links private</i>",
-            quote=True,
-            parse_mode=enums.ParseMode.HTML,
-            disable_web_page_preview=True,
-        )
-        if len(links) >= 2:
-            data = BytesIO(build_m3u(links).encode("utf-8"))
-            await anchor.reply_document(
-                data, file_name="dl-batch.m3u",
-                caption="🎵 Playlist (.m3u) for VLC / MX Player / mpv",
-                quote=True,
-            )
-    except Exception as exc:
-        LOGGER.warning(f"[DL] batch reply failed for user {user_id}: {exc}")
+    mode_note = (
+        "DL Channel · bot pool, userbot not used · keep links private"
+        if dl_id is not None else "Userbot stream · keep links private"
+    )
+    await _send_batch_summary(anchor, token, entries, mode_note)
 
 
 async def send_link(client: Client, message: Message, target: Message,
                     *, force_lan: bool = False) -> None:
-    """Reply to `message` with the /dl link for the media in `target`."""
+    """Reply to `message` with the /dl link(s) for `target` (single or whole media group)."""
     token = await _require_token(message)
     if token is None:
         return  # not authorised: stay silent, exactly like /start does
 
+    targets = await _get_album_targets(client, target)
     dl_id = _dl_channel_id()
+
+    if len(targets) > 1:
+        entries = []
+        for t in targets:
+            media = media_of(t)
+            if media is None:
+                continue
+            name, size = media
+            try:
+                if dl_id is not None:
+                    info = await _pool_and_link(client, t, token, dl_id, force_lan=force_lan)
+                    entries.append(info)
+                else:
+                    if botmod.Userbot is None:
+                        raise RuntimeError("No Userbot or DL Channel configured")
+                    await _warm_userbot_peer(client)
+                    bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
+                    msg_id = await _resolve_userbot_msg_id(bot_id, t)
+                    encoded = await encode_string(link_payload(bot_id, msg_id))
+                    links = _links_for(token, encoded, name, force_lan=force_lan)
+                    entries.append({
+                        "name": name, "size": size, "encoded": encoded,
+                        "chat_id": int(bot_id), "msg_id": int(msg_id),
+                        "src_msg_id": getattr(t, "id", 0),
+                        "file_unique_id": media_unique_id(t),
+                        "link": links[0][1], "links": links, "pooled": False,
+                    })
+            except Exception as e:
+                entries.append({
+                    "name": name, "size": size, "src_msg_id": getattr(t, "id", 0),
+                    "error": _copy_error_hint(e) if dl_id is not None else str(e),
+                })
+        mode_note = (
+            "DL Channel · bot pool, userbot not used · keep links private"
+            if dl_id is not None else "Userbot stream · keep links private"
+        )
+        await _send_batch_summary(message, token, entries, mode_note, force_lan=force_lan)
+        return
+
     if dl_id is not None:
         await _send_pool_link(client, message, target, token, dl_id, force_lan=force_lan)
         return
@@ -610,14 +836,16 @@ async def send_link(client: Client, message: Message, target: Message,
     msg_id = await _resolve_userbot_msg_id(bot_id, target)
     encoded = await encode_string(link_payload(bot_id, msg_id))
     links = _links_for(token, encoded, name, force_lan=force_lan)
+    markup = _single_markup(int(bot_id), int(msg_id))
+    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
+    if markup is not None:
+        kw["reply_markup"] = markup
 
     await message.reply_text(
         f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
         f"{_format_links_block(links)}\n\n"
         "<i>Userbot stream · keep link private</i>",
-        quote=True,
-        parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True,
+        **kw,
     )
 
 
@@ -655,11 +883,13 @@ async def _send_dl_post_link(client: Client, message: Message, dl_id: int,
     await _dedupe_put(media_unique_id(message), origin_msg_id, name, size)
     encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
     links = _links_for(token, encoded, name)
+    markup = _single_markup(int(dl_id), int(origin_msg_id))
+    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
+    if markup is not None:
+        kw["reply_markup"] = markup
     await message.reply_text(
         _format_pool_reply(name, size, links, already_pooled=True),
-        quote=True,
-        parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True,
+        **kw,
     )
 
 
@@ -681,12 +911,15 @@ async def dl_auto_link(client: Client, message: Message):
                 return
             if int(chat_id) == int(dl_id):
                 if origin_msg_id:
-                    await _send_dl_post_link(client, message, dl_id, int(origin_msg_id))
+                    if getattr(message, "media_group_id", None):
+                        await _pool_auto(client, message, dl_id)
+                    else:
+                        await _send_dl_post_link(client, message, dl_id, int(origin_msg_id))
                 else:
                     await _reply_channel_id(client, message, fwd)
                 return
         dl_id = _dl_channel_id()
-        if dl_id is not None:
+        if dl_id is not None or getattr(message, "media_group_id", None):
             await _pool_auto(client, message, dl_id)
             return
         await send_link(client, message, message)
@@ -1056,6 +1289,11 @@ async def clear_all_dl_links() -> dict:
                     errors += 1
 
         LOGGER.info(f"[DL] cleared {cleared_docs} index record(s), deleted {deleted_posts} channel post(s)")
+        try:
+            from Backend.helper.local_storage import clear_playlists
+            await clear_playlists()
+        except Exception:
+            pass
         return {"deleted_posts": deleted_posts, "cleared_docs": cleared_docs, "errors": errors}
 
 

@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import aiofiles
 from pyrogram import Client, enums, filters
-from pyrogram.types import Message
+from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import Backend.pyrofork.bot as botmod
 from Backend import db
@@ -53,6 +53,8 @@ class DownloadItem:
     reply_msg_id: int
     dl_id: Optional[int] = None
     source_key: Optional[str] = None
+    status_message: Optional[Message] = None
+    on_ready_edit: Optional[tuple] = None  # (msg_obj, markup_builder_args)
 
 
 _queue: deque[DownloadItem] = deque()
@@ -80,6 +82,90 @@ def _build_links_for_item(token: str, encoded: str, name: str, *, force_lan: boo
     settings = SettingsManager.current()
     bases = ls.resolve_stream_bases(settings, force_lan=force_lan)
     return [(label, build_link(base, token, encoded, name)) for label, base in bases if base]
+
+
+def _route_toggle_meta(active_route: str = "") -> Optional[tuple[str, str]]:
+    """Return (button_label, next_route) when LAN URL is configured, else None."""
+    settings = SettingsManager.current()
+    lan_url = getattr(settings, "lan_base_url", "")
+    if not lan_url:
+        return None
+    cur = active_route or getattr(settings, "lan_mode", "tailnet")
+    if cur == "lan":
+        return "⇄ Tailnet", "tailnet"
+    return "⇄ LAN", "lan"
+
+
+def _links_for_route(token: str, encoded: str, name: str, route: str = "") -> List[tuple[str, str]]:
+    from Backend.pyrofork.plugins.dl_link import build_link
+    settings = SettingsManager.current()
+    if route == "lan" and getattr(settings, "lan_base_url", ""):
+        bases = [("LAN", settings.lan_base_url)]
+    elif route == "tailnet" and getattr(settings, "base_url", ""):
+        bases = [("", settings.base_url)]
+    else:
+        bases = ls.resolve_stream_bases(settings)
+    non_empty = [b for b in bases if b[1]]
+    chosen = non_empty or bases
+    return [(lbl, build_link(base, token, encoded, name)) for lbl, base in chosen]
+
+
+def build_single_dl_markup(
+    chat_id: int, msg_id: int, *, saved: bool = False, active_route: str = ""
+) -> Optional[InlineKeyboardMarkup]:
+    settings = SettingsManager.current()
+    row = []
+    if getattr(settings, "local_dl_enabled", True):
+        if saved:
+            row.append(InlineKeyboardButton("✓ Saved", callback_data="dlact:noop"))
+        else:
+            row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sv:{int(chat_id)}:{int(msg_id)}"))
+    if getattr(settings, "prewarm_enabled", False):
+        row.append(InlineKeyboardButton("⚡ Warm", callback_data=f"dlact:wm:{int(chat_id)}:{int(msg_id)}"))
+    rt = _route_toggle_meta(active_route)
+    if rt is not None:
+        lbl, next_rt = rt
+        row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:rt:{int(chat_id)}:{int(msg_id)}:{next_rt}"))
+    return InlineKeyboardMarkup([row]) if row else None
+
+
+def build_batch_dl_markup(
+    batch_id: str, *, saved: bool = False, active_route: str = ""
+) -> Optional[InlineKeyboardMarkup]:
+    settings = SettingsManager.current()
+    row = []
+    if getattr(settings, "local_dl_enabled", True) and batch_id:
+        if saved:
+            row.append(InlineKeyboardButton("✓ Queued All", callback_data="dlact:noop"))
+        else:
+            row.append(InlineKeyboardButton("↓ Save All", callback_data=f"dlact:sb:{batch_id}"))
+    rt = _route_toggle_meta(active_route)
+    if rt is not None and batch_id:
+        lbl, next_rt = rt
+        row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:rb:{batch_id}:{next_rt}"))
+    return InlineKeyboardMarkup([row]) if row else None
+
+
+def build_saved_dl_markup(
+    chat_id: int, msg_id: int, *, pinned: bool = False, active_route: str = ""
+) -> Optional[InlineKeyboardMarkup]:
+    row = [
+        InlineKeyboardButton(
+            "📌 Pinned ✓" if pinned else "📌 Pin",
+            callback_data=f"dlact:pn:{int(chat_id)}:{int(msg_id)}",
+        )
+    ]
+    rt = _route_toggle_meta(active_route)
+    if rt is not None:
+        lbl, next_rt = rt
+        row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:rt:{int(chat_id)}:{int(msg_id)}:{next_rt}"))
+    return InlineKeyboardMarkup([row])
+
+
+def _progress_bar(ratio: float, width: int = 10) -> str:
+    ratio = max(0.0, min(1.0, ratio))
+    filled = int(round(ratio * width))
+    return "█" * filled + "░" * (width - filled)
 
 
 def _format_links_html(links: List[tuple[str, str]]) -> str:
@@ -264,6 +350,8 @@ async def _run_download(item: DownloadItem) -> None:
 
     written = 0
     last_flush = time.time()
+    last_ui_edit = last_flush
+    started_dl = last_flush
     cancelled = False
     yielded_for_stream = False
     try:
@@ -291,6 +379,22 @@ async def _run_download(item: DownloadItem) -> None:
                 if now - last_flush >= 1.5:
                     last_flush = now
                     await ls.upsert_doc(item.key, {"progress_bytes": written})
+                if item.status_message is not None and (now - last_ui_edit >= 4.5):
+                    last_ui_edit = now
+                    pct = (100.0 * written / total_size) if total_size else 0.0
+                    mb_done = written / (1024 * 1024)
+                    mb_tot = total_size / (1024 * 1024)
+                    spd = mb_done / max(0.1, now - started_dl)
+                    try:
+                        await item.status_message.edit_text(
+                            f"💾 <b>Saving</b> · <code>{escape(item.name)}</code>\n"
+                            f"{_progress_bar(written / total_size)} <b>{pct:.0f}%</b> · "
+                            f"{mb_done:.1f} / {mb_tot:.1f} MB ({spd:.1f} MB/s)",
+                            parse_mode=enums.ParseMode.HTML,
+                            disable_web_page_preview=True,
+                        )
+                    except Exception:
+                        pass
     except asyncio.CancelledError:
         cancelled = True
         raise
@@ -312,11 +416,14 @@ async def _run_download(item: DownloadItem) -> None:
 
     if cancelled:
         await ls.delete_local_file(item.key)
-        await _notify_dm(
-            item.reply_chat_id,
-            item.reply_msg_id,
-            f"🛑 <b>Download cancelled</b> — <code>{escape(item.name)}</code>",
-        )
+        c_text = f"🛑 <b>Download cancelled</b> — <code>{escape(item.name)}</code>"
+        if item.status_message is not None:
+            try:
+                await item.status_message.edit_text(c_text, parse_mode=enums.ParseMode.HTML)
+                return
+            except Exception:
+                pass
+        await _notify_dm(item.reply_chat_id, item.reply_msg_id, c_text)
         return
 
     if written != total_size:
@@ -341,13 +448,44 @@ async def _run_download(item: DownloadItem) -> None:
     from Backend.pyrofork.plugins.dl_link import human_size
 
     links = _build_links_for_item(item.token, item.encoded, item.name)
-    await _notify_dm(
-        item.reply_chat_id,
-        item.reply_msg_id,
+    saved_text = (
         f"💾 <b>Saved to storage</b> · <code>{escape(item.name)}</code> · <b>{human_size(written)}</b>\n\n"
         f"{_format_links_html(links)}\n\n"
-        "<i>Streaming from disk · zero Telegram fetch</i>",
+        "<i>Streaming from disk · zero Telegram fetch</i>"
     )
+    saved_markup = build_saved_dl_markup(item.chat_id, item.msg_id, pinned=False)
+    edited = False
+    if item.status_message is not None:
+        try:
+            await item.status_message.edit_text(
+                saved_text,
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=saved_markup,
+            )
+            edited = True
+        except Exception:
+            edited = False
+    if not edited:
+        try:
+            client = getattr(botmod, "StreamBot", None)
+            if client is not None and item.reply_chat_id:
+                await client.send_message(
+                    item.reply_chat_id,
+                    saved_text,
+                    reply_to_message_id=item.reply_msg_id or None,
+                    parse_mode=enums.ParseMode.HTML,
+                    disable_web_page_preview=True,
+                    reply_markup=saved_markup,
+                )
+        except Exception:
+            pass
+    if item.on_ready_edit is not None:
+        orig_msg, rt_hint = item.on_ready_edit
+        try:
+            await orig_msg.edit_reply_markup(build_single_dl_markup(item.chat_id, item.msg_id, saved=True, active_route=rt_hint))
+        except Exception:
+            pass
 
 
 def cancel_local_downloads(key: Optional[str] = None) -> int:
@@ -604,6 +742,77 @@ async def local_download_command(client: Client, message: Message):
         )
         return
 
+    targets = [target]
+    if getattr(target, "media_group_id", None) and hasattr(client, "get_media_group"):
+        try:
+            grp = await client.get_media_group(target.chat.id, target.id)
+            media_msgs = [m for m in (grp or []) if dl_link.media_of(m) is not None]
+            if media_msgs:
+                media_msgs.sort(key=lambda m: ls.natural_sort_key((dl_link.media_of(m) or ("",))[0], getattr(m, "id", 0)))
+                targets = media_msgs
+        except Exception:
+            pass
+
+    if len(targets) > 1:
+        queued_n = 0
+        for t in targets:
+            t_media = dl_link.media_of(t)
+            if t_media is None:
+                continue
+            t_name, t_size = t_media
+            if t_size and t_size > policy.max_bytes:
+                continue
+            uid = dl_link.media_unique_id(t)
+            if uid and await ls.find_ready_by_unique_id(uid) is not None:
+                continue
+            dl_id = dl_link._dl_channel_id()
+            if dl_id is not None:
+                try:
+                    t_msg_id, _p = await dl_link._pool_copy(client, t, dl_id)
+                except Exception:
+                    continue
+                t_chat_id = int(dl_id)
+                t_userbot = False
+                t_enc = await encode_string(dl_link.pool_payload(dl_id, t_msg_id))
+            else:
+                if botmod.Userbot is None:
+                    continue
+                await dl_link._warm_userbot_peer(client)
+                bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
+                t_chat_id = int(bot_id)
+                t_msg_id = await dl_link._resolve_userbot_msg_id(bot_id, t)
+                t_userbot = True
+                t_enc = await encode_string(dl_link.link_payload(bot_id, t_msg_id))
+            t_key = ls.make_key(t_chat_id, t_msg_id)
+            if t_key in _queued_keys or (_current and _current.get("key") == t_key):
+                continue
+            t_obj = getattr(t, "document", None) or getattr(t, "video", None)
+            t_mime = getattr(t_obj, "mime_type", None) or "application/octet-stream"
+            t_fwd = dl_link._forward_channel(t)
+            t_src = ls.make_key(t_fwd[0], t_fwd[1]) if (t_fwd is not None and t_fwd[1]) else None
+            _queued_keys.add(t_key)
+            _queue.append(DownloadItem(
+                key=t_key, chat_id=t_chat_id, msg_id=t_msg_id, size=int(t_size or 0),
+                name=t_name, mime_type=t_mime, file_unique_id=uid, use_userbot=t_userbot,
+                token=token, encoded=t_enc, reply_chat_id=message.chat.id,
+                reply_msg_id=message.id, dl_id=dl_id, source_key=t_src,
+            ))
+            queued_n += 1
+        if queued_n:
+            _ensure_worker()
+            await message.reply_text(
+                f"📥 <b>Queued {queued_n} album files</b> to storage.\n"
+                "<i>You will be notified cleanly as each file finishes.</i>",
+                quote=True,
+                parse_mode=enums.ParseMode.HTML,
+            )
+        else:
+            await message.reply_text(
+                "💾 All files in this album are already saved or queued.",
+                quote=True,
+            )
+        return
+
     name, size = media
     if size and size > policy.max_bytes:
         await message.reply_text(
@@ -634,6 +843,11 @@ async def local_download_command(client: Client, message: Message):
                 quote=True,
                 parse_mode=enums.ParseMode.HTML,
                 disable_web_page_preview=True,
+                reply_markup=build_saved_dl_markup(
+                    int(existing.get("chat_id") or 0),
+                    int(existing.get("msg_id") or 0),
+                    pinned=bool(existing.get("pinned")),
+                ),
             )
             return
 
@@ -678,6 +892,16 @@ async def local_download_command(client: Client, message: Message):
     mime = getattr(media_obj, "mime_type", None) or "application/octet-stream"
     fwd = dl_link._forward_channel(target)
     source_key = ls.make_key(fwd[0], fwd[1]) if (fwd is not None and fwd[1]) else None
+    pos = len(_queue) + (1 if _current is not None else 0) + 1
+    links = _build_links_for_item(token, encoded, name)
+    status_msg = await message.reply_text(
+        f"📥 <b>Download queued</b> (#{pos}) · <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
+        f"{_format_links_html(links)}\n\n"
+        "<i>Playable now; switches to phone storage automatically once saved.</i>",
+        quote=True,
+        parse_mode=enums.ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
     item = DownloadItem(
         key=key,
         chat_id=chat_id,
@@ -693,21 +917,11 @@ async def local_download_command(client: Client, message: Message):
         reply_msg_id=message.id,
         dl_id=dl_id,
         source_key=source_key,
+        status_message=status_msg,
     )
     _queued_keys.add(key)
     _queue.append(item)
     _ensure_worker()
-
-    pos = len(_queue) + (1 if _current is not None else 0)
-    links = _build_links_for_item(token, encoded, name)
-    await message.reply_text(
-        f"📥 <b>Download queued</b> (#{pos}) · <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
-        f"{_format_links_html(links)}\n\n"
-        "<i>Playable now; switches automatically to phone storage once saved.</i>",
-        quote=True,
-        parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True,
-    )
 
 
 @Client.on_message(filters.command("lan") & filters.private, group=11)
@@ -804,3 +1018,262 @@ async def lan_mode_command(client: Client, message: Message):
         quote=True,
         parse_mode=enums.ParseMode.HTML,
     )
+
+
+async def _resolve_callback_media(cq: CallbackQuery, chat_id: int, msg_id: int) -> tuple[str, int, str, Optional[str], str]:
+    """Return (name, size, mime, unique_id, encoded) for a dlact callback target."""
+    from Backend.pyrofork.plugins import dl_link
+
+    msg = cq.message
+    orig = getattr(msg, "reply_to_message", None) if msg is not None else None
+    name, size, mime, uid = "", 0, "application/octet-stream", None
+    if orig is not None:
+        m = dl_link.media_of(orig)
+        if m is not None:
+            name, size = m
+        uid = dl_link.media_unique_id(orig)
+        m_obj = getattr(orig, "document", None) or getattr(orig, "video", None)
+        mime = getattr(m_obj, "mime_type", None) or mime
+    if not name:
+        doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
+        if doc:
+            name = doc.get("name") or name
+            size = int(doc.get("size") or size)
+            mime = doc.get("mime_type") or mime
+            uid = doc.get("file_unique_id") or uid
+    if not name:
+        coll = dl_link._dedupe_coll()
+        if coll is not None:
+            try:
+                dd = await coll.find_one({"msg_id": int(msg_id)})
+                if dd:
+                    name = dd.get("name") or name
+                    size = int(dd.get("size") or size)
+                    uid = dd.get("_id") or uid
+            except Exception:
+                pass
+    if not name:
+        name = f"file_{msg_id}.mkv"
+    payload = (
+        dl_link.pool_payload(chat_id, msg_id)
+        if str(chat_id).startswith("-100")
+        else dl_link.link_payload(chat_id, msg_id)
+    )
+    encoded = await encode_string(payload)
+    return name, int(size or 0), mime, uid, encoded
+
+
+@Client.on_callback_query(filters.regex(r"^dlact:"))
+async def dlact_callback(client: Client, cq: CallbackQuery):
+    from Backend.pyrofork.plugins import dl_link, prewarm_hooks
+
+    user = getattr(cq, "from_user", None)
+    if user is None:
+        await cq.answer()
+        return
+    uid = user.id
+    uname = user.first_name or user.username or f"User {uid}"
+    token = await dl_link.resolve_token(uid, uname)
+    if token is None:
+        await cq.answer("Not authorized", show_alert=False)
+        return
+
+    parts = (cq.data or "").split(":")
+    op = parts[1] if len(parts) > 1 else ""
+    if op == "noop":
+        await cq.answer()
+        return
+
+    msg = cq.message
+    try:
+        if op == "sv" and len(parts) >= 4:
+            chat_id, msg_id = int(parts[2]), int(parts[3])
+            policy = _policy()
+            if not policy.enabled:
+                await cq.answer("Local Downloads disabled in Settings", show_alert=True)
+                return
+            name, size, mime, uniq, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
+            if size and size > policy.max_bytes:
+                await cq.answer(f"File exceeds {policy.max_gb} GB limit", show_alert=True)
+                return
+            existing = await ls.get_ready_file(chat_id, msg_id)
+            if existing is None and uniq:
+                existing = await ls.find_ready_by_unique_id(uniq)
+            if existing is not None:
+                if msg is not None:
+                    try:
+                        await msg.edit_reply_markup(build_single_dl_markup(chat_id, msg_id, saved=True))
+                    except Exception:
+                        pass
+                await cq.answer("Already saved on storage")
+                return
+            key = ls.make_key(chat_id, msg_id)
+            if key in _queued_keys or (_current and _current.get("key") == key):
+                await cq.answer("Already queued / downloading")
+                return
+            use_userbot = not str(chat_id).startswith("-100")
+            _queued_keys.add(key)
+            _queue.append(DownloadItem(
+                key=key, chat_id=chat_id, msg_id=msg_id, size=size, name=name,
+                mime_type=mime, file_unique_id=uniq, use_userbot=use_userbot,
+                token=token, encoded=encoded,
+                reply_chat_id=msg.chat.id if msg else uid,
+                reply_msg_id=msg.id if msg else 0,
+                dl_id=chat_id if not use_userbot else None,
+                on_ready_edit=(msg, "") if msg else None,
+            ))
+            _ensure_worker()
+            if msg is not None:
+                try:
+                    await msg.edit_reply_markup(build_single_dl_markup(chat_id, msg_id, saved=True))
+                except Exception:
+                    pass
+            await cq.answer(f"Queued {name}")
+            return
+
+        if op == "wm" and len(parts) >= 4:
+            chat_id, msg_id = int(parts[2]), int(parts[3])
+            name, size, _m, _u, _e = await _resolve_callback_media(cq, chat_id, msg_id)
+            ok, note = prewarm_hooks.enqueue_prewarm_direct(
+                chat_id, msg_id, name, size,
+                use_userbot=not str(chat_id).startswith("-100"),
+                reply_chat_id=msg.chat.id if msg else uid,
+                reply_msg_id=msg.id if msg else 0,
+            )
+            await cq.answer(note, show_alert=not ok)
+            return
+
+        if op == "rt" and len(parts) >= 5 and msg is not None:
+            chat_id, msg_id, target_rt = int(parts[2]), int(parts[3]), parts[4]
+            name, size, _m, _u, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
+            links = _links_for_route(token, encoded, name, route=target_rt)
+            cur_text = getattr(msg, "text", "") or ""
+            is_saved_msg = "Saved to storage" in cur_text or "Already saved locally" in cur_text
+            if is_saved_msg:
+                doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
+                is_pinned = bool(doc and doc.get("pinned"))
+                new_text = (
+                    f"💾 <b>Saved to storage</b> · <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
+                    f"{_format_links_html(links)}\n\n"
+                    "<i>Streaming from disk · zero Telegram fetch</i>"
+                )
+                markup = build_saved_dl_markup(chat_id, msg_id, pinned=is_pinned, active_route=target_rt)
+            else:
+                if str(chat_id).startswith("-100"):
+                    new_text = dl_link._format_pool_reply(name, size, links, already_pooled=True)
+                else:
+                    new_text = (
+                        f"📄 <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
+                        f"{_format_links_html(links)}\n\n"
+                        "<i>Userbot stream · keep link private</i>"
+                    )
+                is_ready = (await ls.get_ready_file(chat_id, msg_id)) is not None
+                markup = build_single_dl_markup(chat_id, msg_id, saved=is_ready, active_route=target_rt)
+            try:
+                await msg.edit_text(new_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True, reply_markup=markup)
+            except Exception:
+                pass
+            await cq.answer(f"Route: {target_rt.upper()}")
+            return
+
+        if op == "pn" and len(parts) >= 4 and msg is not None:
+            chat_id, msg_id = int(parts[2]), int(parts[3])
+            key = ls.make_key(chat_id, msg_id)
+            doc = await ls.get_doc(key)
+            if doc is None:
+                await cq.answer("File not in local storage", show_alert=True)
+                return
+            want = not bool(doc.get("pinned"))
+            await ls.set_pinned(key, want)
+            try:
+                await msg.edit_reply_markup(build_saved_dl_markup(chat_id, msg_id, pinned=want))
+            except Exception:
+                pass
+            await cq.answer("📌 Pinned" if want else "Unpinned")
+            return
+
+        if op == "sb" and len(parts) >= 3:
+            batch_id = parts[2]
+            policy = _policy()
+            if not policy.enabled:
+                await cq.answer("Local Downloads disabled", show_alert=True)
+                return
+            doc = await ls.get_playlist(batch_id)
+            if not doc or not doc.get("entries"):
+                await cq.answer("Batch expired", show_alert=True)
+                return
+            queued_n = 0
+            for ent in doc["entries"]:
+                cid = int(ent.get("chat_id") or 0)
+                mid = int(ent.get("msg_id") or 0)
+                if not cid or not mid:
+                    continue
+                if await ls.get_ready_file(cid, mid) is not None:
+                    continue
+                k = ls.make_key(cid, mid)
+                if k in _queued_keys or (_current and _current.get("key") == k):
+                    continue
+                sz = int(ent.get("size") or 0)
+                if sz and sz > policy.max_bytes:
+                    continue
+                _queued_keys.add(k)
+                _queue.append(DownloadItem(
+                    key=k, chat_id=cid, msg_id=mid, size=sz,
+                    name=str(ent.get("name") or f"file_{mid}.mkv"),
+                    mime_type="application/octet-stream",
+                    file_unique_id=ent.get("file_unique_id"),
+                    use_userbot=not str(cid).startswith("-100"),
+                    token=token, encoded=str(ent.get("encoded") or ""),
+                    reply_chat_id=msg.chat.id if msg else uid,
+                    reply_msg_id=msg.id if msg else 0,
+                    dl_id=cid if str(cid).startswith("-100") else None,
+                ))
+                queued_n += 1
+            if queued_n:
+                _ensure_worker()
+            if msg is not None:
+                try:
+                    await msg.edit_reply_markup(build_batch_dl_markup(batch_id, saved=True))
+                except Exception:
+                    pass
+            await cq.answer(f"Queued {queued_n} file(s)" if queued_n else "All files already saved/queued")
+            return
+
+        if op == "rb" and len(parts) >= 4 and msg is not None:
+            batch_id, target_rt = parts[2], parts[3]
+            doc = await ls.get_playlist(batch_id)
+            if not doc or not doc.get("entries"):
+                await cq.answer("Batch expired", show_alert=True)
+                return
+            blocks = []
+            for ent in doc["entries"]:
+                ename = str(ent.get("name") or "file.mkv")
+                eenc = str(ent.get("encoded") or "")
+                esz = int(ent.get("size") or 0)
+                elinks = _links_for_route(token, eenc, ename, route=target_rt)
+                blocks.append(f"📄 <code>{escape(ename)}</code> ({dl_link.human_size(esz)})\n{_format_links_html(elinks)}")
+            p_base = (
+                SettingsManager.current().lan_base_url if target_rt == "lan" and SettingsManager.current().lan_base_url
+                else SettingsManager.current().base_url
+            )
+            p_url = f"{p_base}/dl/{token}/playlist/{batch_id}.m3u?route={target_rt}"
+            footer = f"\n\n🎵 <b>MX Player Playlist URL ({escape(target_rt.upper())})</b>\n<code>{escape(p_url)}</code>"
+            msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, footer)
+            try:
+                text = msgs[0].replace("<blockquote>", "<blockquote expandable>", 1) if len(blocks) >= 3 else msgs[0]
+                await msg.edit_text(
+                    text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                    reply_markup=build_batch_dl_markup(batch_id, active_route=target_rt),
+                )
+            except Exception:
+                pass
+            await cq.answer(f"Route: {target_rt.upper()}")
+            return
+
+        await cq.answer()
+    except Exception as exc:
+        LOGGER.warning(f"[DLACT] callback error: {exc}")
+        try:
+            await cq.answer("Action failed", show_alert=False)
+        except Exception:
+            pass

@@ -310,58 +310,119 @@ async def prewarm_command(client: Client, message: Message):
         )
         return
 
-    name, size = media
-    dl_id = dl_link._dl_channel_id()
-    if dl_id is not None:
+    targets = [target]
+    if getattr(target, "media_group_id", None) and hasattr(client, "get_media_group"):
         try:
-            msg_id, _pooled = await dl_link._pool_copy(client, target, dl_id)
-        except Exception as e:
+            grp = await client.get_media_group(target.chat.id, target.id)
+            media_msgs = [m for m in (grp or []) if dl_link.media_of(m) is not None]
+            if media_msgs:
+                targets = media_msgs
+        except Exception:
+            pass
+
+    queued_names = []
+    skipped_names = []
+    dl_id = dl_link._dl_channel_id()
+    for t in targets:
+        t_media = dl_link.media_of(t)
+        if t_media is None:
+            continue
+        name, size = t_media
+        if dl_id is not None:
+            try:
+                msg_id, _pooled = await dl_link._pool_copy(client, t, dl_id)
+            except Exception as e:
+                await message.reply_text(
+                    f"⚠️ <b>Couldn't pool file for Pre-Warm</b>\n\n{escape(dl_link._copy_error_hint(e))}",
+                    quote=True,
+                    parse_mode=enums.ParseMode.HTML,
+                )
+                return
+            chat_id = int(dl_id)
+            use_userbot = False
+        else:
+            if botmod.Userbot is None:
+                await message.reply_text(
+                    "⚠️ Pre-Warm unavailable without a DL Channel or Userbot.",
+                    quote=True,
+                )
+                return
+            await dl_link._warm_userbot_peer(client)
+            bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
+            chat_id = int(bot_id)
+            msg_id = await dl_link._resolve_userbot_msg_id(bot_id, t)
+            use_userbot = True
+
+        plan = pw.warm_plan(size, policy)
+        item = pw.WarmItem(
+            chat_id=chat_id,
+            msg_id=msg_id,
+            size=size,
+            est_mb=pw.plan_mb(plan),
+            name=name,
+            use_userbot=use_userbot,
+            reply_chat_id=message.chat.id,
+            reply_msg_id=message.id,
+        )
+        if _planner.offer(item, policy, date.today()):
+            queued_names.append(name)
+        else:
+            skipped_names.append(name)
+
+    if queued_names:
+        _ensure_worker()
+        if len(queued_names) == 1 and not skipped_names:
             await message.reply_text(
-                f"⚠️ <b>Couldn't pool file for Pre-Warm</b>\n\n{escape(dl_link._copy_error_hint(e))}",
+                f"🔥 <b>Queued Pre-Warm</b> — <code>{escape(queued_names[0])}</code> "
+                f"({policy.head_mb}/{policy.tail_mb} MB)",
                 quote=True,
                 parse_mode=enums.ParseMode.HTML,
             )
-            return
-        chat_id = int(dl_id)
-        use_userbot = False
-    else:
-        if botmod.Userbot is None:
+        else:
             await message.reply_text(
-                "⚠️ Pre-Warm unavailable without a DL Channel or Userbot.",
+                f"🔥 <b>Queued {len(queued_names)} Pre-Warm</b> ({policy.head_mb}/{policy.tail_mb} MB each)",
                 quote=True,
+                parse_mode=enums.ParseMode.HTML,
             )
-            return
-        await dl_link._warm_userbot_peer(client)
-        bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
-        chat_id = int(bot_id)
-        msg_id = await dl_link._resolve_userbot_msg_id(bot_id, target)
-        use_userbot = True
+    elif skipped_names:
+        await message.reply_text(
+            f"Already queued or warming: <code>{escape(skipped_names[0])}</code>.",
+            quote=True,
+            parse_mode=enums.ParseMode.HTML,
+        )
 
+
+def enqueue_prewarm_direct(
+    chat_id: int,
+    msg_id: int,
+    name: str,
+    size: int,
+    *,
+    use_userbot: bool = False,
+    reply_chat_id: int = 0,
+    reply_msg_id: int = 0,
+) -> tuple[bool, str]:
+    """Trigger head+tail prewarm by resolved (chat_id, msg_id) from inline callback."""
+    policy = _policy()
+    if not policy.enabled:
+        return False, "Pre-Warm is disabled in Settings."
+    if not sb.get_policy().enabled:
+        return False, "Streaming Buffer is disabled in Settings."
     plan = pw.warm_plan(size, policy)
     item = pw.WarmItem(
-        chat_id=chat_id,
-        msg_id=msg_id,
-        size=size,
+        chat_id=int(chat_id),
+        msg_id=int(msg_id),
+        size=int(size or 0),
         est_mb=pw.plan_mb(plan),
         name=name,
-        use_userbot=use_userbot,
-        reply_chat_id=message.chat.id,
-        reply_msg_id=message.id,
+        use_userbot=bool(use_userbot),
+        reply_chat_id=int(reply_chat_id or 0),
+        reply_msg_id=int(reply_msg_id or 0),
     )
     if _planner.offer(item, policy, date.today()):
         _ensure_worker()
-        await message.reply_text(
-            f"🔥 <b>Queued Pre-Warm</b> — <code>{escape(name)}</code> "
-            f"({policy.head_mb}/{policy.tail_mb} MB)",
-            quote=True,
-            parse_mode=enums.ParseMode.HTML,
-        )
-    else:
-        await message.reply_text(
-            f"Already queued or warming: <code>{escape(name)}</code>.",
-            quote=True,
-            parse_mode=enums.ParseMode.HTML,
-        )
+        return True, f"Queued Pre-Warm ({policy.head_mb}/{policy.tail_mb} MB)"
+    return False, "Already queued or warming"
 
 
 @Client.on_message(filters.command("clearprewarm") & filters.private, group=11)

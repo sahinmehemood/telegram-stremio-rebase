@@ -350,6 +350,45 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
     )
 
 
+#----- Hosted M3U playlist for batch /dl links (MX Player Network Stream compatible)
+@router.get("/dl/{token}/playlist/{batch_id}.m3u")
+@router.head("/dl/{token}/playlist/{batch_id}.m3u")
+async def playlist_handler(
+    request: Request,
+    token: str,
+    batch_id: str,
+    route: str = "",
+    token_data: dict = Depends(verify_token),
+):
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    if ls is None:
+        raise HTTPException(status_code=404, detail="Playlist support unavailable")
+    doc = await ls.get_playlist(batch_id)
+    if not doc or not doc.get("entries"):
+        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    base_url = ls.resolve_request_base_url(request, SettingsManager.current(), route_override=route)
+    entries = []
+    for item in doc["entries"]:
+        item_name = str(item.get("name") or "video.mkv")
+        enc = str(item.get("encoded") or "")
+        if not enc:
+            continue
+        url = f"{base_url}/dl/{token}/{enc}/{quote(item_name, safe='')}" if base_url else f"/dl/{token}/{enc}/{quote(item_name, safe='')}"
+        entries.append((item_name, url))
+    if not entries:
+        raise HTTPException(status_code=404, detail="Playlist empty")
+    body = ls.render_m3u(entries)
+    headers = {
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+        "Content-Length": str(len(body.encode("utf-8"))),
+    }
+    if request.method == "HEAD":
+        return PlainResponse(status_code=200, headers=headers, media_type="audio/x-mpegurl; charset=utf-8")
+    return PlainResponse(content=body, media_type="audio/x-mpegurl; charset=utf-8", headers=headers)
+
+
 #----- Entry point: decode the id and dispatch to the matching streamer
 @router.get("/dl/{token}/{id}/{name}")
 @router.head("/dl/{token}/{id}/{name}")
