@@ -220,6 +220,12 @@ def test_gather_extra_clients_uses_all_four_pool_bots():
             assert sr.get_parallel_prefetch(4) == (1, 1)
             extras = await sr.gather_extra_clients(bot_mod.multi_clients, 0, -1001, 42, parallelism=1)
             assert [e[0] for e in extras] == [1, 2, 3], extras
+
+            # Scaling up to 8 bots even with buffer_workers=2 still includes all 7 sibling bots
+            sb.refresh_policy({"buffer_enabled": True, "buffer_workers": 2, "buffer_disk_cache_mb": 0})
+            big_pool = {i: object() for i in range(8)}
+            extras_8 = await sr.gather_extra_clients(big_pool, 0, -1001, 42, parallelism=1)
+            assert [e[0] for e in extras_8] == [1, 2, 3, 4, 5, 6, 7], extras_8
     run(main())
 
 

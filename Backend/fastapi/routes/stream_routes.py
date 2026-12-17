@@ -165,7 +165,9 @@ async def gather_extra_clients(
         return []
     policy = sb.get_policy()
     if policy.enabled and force_pool:
-        max_extras = min(len(clients) - 1, max(policy.workers, 3))
+        # Attach every configured pool bot so FloodWait handoff & rotation scale automatically
+        # as more bots are added; concurrency remains bounded by policy.workers / AdaptiveWindow.
+        max_extras = len(clients) - 1
     elif parallelism > 1:
         max_extras = min(len(clients) - 1, parallelism - 1)
     else:
