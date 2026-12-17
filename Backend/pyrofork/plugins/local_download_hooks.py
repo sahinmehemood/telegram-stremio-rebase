@@ -119,15 +119,23 @@ def _mx_pro_url(token: str, encoded: str, name: str, active_route: str = "") -> 
     return url if _valid_tg_button_url(url) else None
 
 
-def _mx_playlist_url(token: str, batch_id: str, active_route: str = "") -> Optional[str]:
+def _batch_launcher_url(token: str, batch_id: str, kind: str, active_route: str = "") -> Optional[str]:
     if not token or not batch_id:
         return None
     base, qs_rt = _pick_route_base(active_route)
     if not base:
         return None
     qs = f"?route={qs_rt}" if qs_rt else ""
-    url = f"{base}/dl/{token}/mx-playlist/{batch_id}{qs}"
+    url = f"{base}/dl/{token}/{kind}/{batch_id}{qs}"
     return url if _valid_tg_button_url(url) else None
+
+
+def _mx_playlist_url(token: str, batch_id: str, active_route: str = "") -> Optional[str]:
+    return _batch_launcher_url(token, batch_id, "mx-playlist", active_route)
+
+
+def _vlc_playlist_url(token: str, batch_id: str, active_route: str = "") -> Optional[str]:
+    return _batch_launcher_url(token, batch_id, "vlc-playlist", active_route)
 
 
 def _current_batch_states(msg: Optional[Message]) -> tuple[bool, bool]:
@@ -142,7 +150,7 @@ def _current_batch_states(msg: Optional[Message]) -> tuple[bool, bool]:
             cd = str(getattr(btn, "callback_data", "") or "")
             if txt.startswith("✓ Saved") or txt.startswith("✓ Queued"):
                 saved = True
-            if txt.startswith("✓ Warmed") or (cd.startswith("dlact:wb:") and "Warmed" in txt):
+            if txt.startswith("✓ Warm") or (cd.startswith("dlact:wb:") and "Warm" in txt):
                 warmed = True
     return saved, warmed
 
@@ -171,7 +179,7 @@ def _strip_url_buttons(markup: Optional[InlineKeyboardMarkup]) -> Optional[Inlin
     return InlineKeyboardMarkup(rows) if rows else None
 
 
-def _route_toggle_meta(active_route: str = "") -> Optional[tuple[str, str]]:
+def _route_toggle_meta(active_route: str = "", *, compact: bool = False) -> Optional[tuple[str, str]]:
     """Return (button_label, next_route) when LAN URL is configured, else None."""
     settings = SettingsManager.current()
     lan_url = getattr(settings, "lan_base_url", "")
@@ -179,7 +187,7 @@ def _route_toggle_meta(active_route: str = "") -> Optional[tuple[str, str]]:
         return None
     cur = active_route or getattr(settings, "lan_mode", "tailnet")
     if cur == "lan":
-        return "⇄ Tailnet", "tailnet"
+        return ("⇄ TS" if compact else "⇄ Tailnet"), "tailnet"
     return "⇄ LAN", "lan"
 
 
@@ -236,18 +244,21 @@ def build_batch_dl_markup(
 ) -> Optional[InlineKeyboardMarkup]:
     settings = SettingsManager.current()
     row = []
+    vlc = _vlc_playlist_url(token, batch_id, active_route)
+    if vlc:
+        row.append(InlineKeyboardButton("▶ VLC", url=vlc))
     mx = _mx_playlist_url(token, batch_id, active_route)
     if mx:
-        row.append(InlineKeyboardButton("▶ Episodes", url=mx))
+        row.append(InlineKeyboardButton("☰ Eps", url=mx))
     if getattr(settings, "local_dl_enabled", True) and batch_id:
         if saved:
             row.append(InlineKeyboardButton("✓ Saved", callback_data="dlact:noop"))
         else:
             row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sb:{batch_id}"))
     if getattr(settings, "prewarm_enabled", False) and batch_id:
-        lbl = "✓ Warmed" if warmed else "⚡ Warm"
+        lbl = "✓ Warm" if warmed else "⚡ Warm"
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wb:{batch_id}"))
-    rt = _route_toggle_meta(active_route)
+    rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None and batch_id:
         lbl, next_rt = rt
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:rb:{batch_id}:{next_rt}"))

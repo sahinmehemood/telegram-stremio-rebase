@@ -165,7 +165,7 @@ async def main():
     ]
     client.album = album_msgs
 
-    # Reply /dl to 1st file of the 5-file grouped album -> expects ALL 5 links sorted E1..E5 + ▶ Episodes + ⚡ Warm!
+    # Reply /dl to 1st file of the 5-file grouped album -> expects ALL 5 links sorted E1..E5 + 5-button 1-row bar!
     cmd_msg = _Msg(99, reply_to=album_msgs[0])
     cmd_msg.command = ["dl"]
     await dl_link.dl_command(client, cmd_msg)
@@ -180,15 +180,17 @@ async def main():
     markup = batch_kw.get("reply_markup")
     assert markup is not None and len(markup.inline_keyboard) == 1
     btn_texts = [btn.text for btn in markup.inline_keyboard[0]]
-    assert btn_texts == ["▶ Episodes", "↓ Save", "⚡ Warm", "⇄ LAN"], btn_texts
+    assert btn_texts == ["▶ VLC", "☰ Eps", "↓ Save", "⚡ Warm", "⇄ LAN"], btn_texts
     assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0] if btn.callback_data)
 
-    # Extract batch_id from ▶ Episodes URL and hit FastAPI hosted playlist & Episodes launcher routes
+    # Extract batch_id from ☰ Eps URL and hit FastAPI hosted playlist & launcher routes
     import re
-    ep_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "▶ Episodes"), "")
+    ep_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "☰ Eps"), "")
+    vlc_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "▶ VLC"), "")
     m = re.search(r"/dl/TOK111/mx-playlist/([A-Za-z0-9]+)", ep_btn_url or "")
     assert m, ep_btn_url
     batch_id = m.group(1)
+    assert f"/dl/TOK111/vlc-playlist/{batch_id}" in (vlc_btn_url or "")
 
     req_lan = SimpleNamespace(method="GET", headers={"host": "192.168.1.50:8000"})
     resp_lan = await stream_routes.playlist_handler(req_lan, "TOK111", batch_id, route="", token_data={"is_admin": True})
@@ -232,7 +234,7 @@ async def main():
     batch_msg.text = batch_text
     batch_msg.reply_markup = markup
 
-    # Tap ⚡ Warm (dlact:wb) -> queues all 5 episodes for Pre-Warm and flips button to ✓ Warmed
+    # Tap ⚡ Warm (dlact:wb) -> queues all 5 episodes for Pre-Warm and flips button to ✓ Warm
     prewarm_calls = []
     orig_enq = prewarm_hooks.enqueue_prewarm_direct
     def _fake_enq(cid, mid, nm, sz, **kw):
@@ -245,17 +247,18 @@ async def main():
         prewarm_hooks.enqueue_prewarm_direct = orig_enq
     assert len(prewarm_calls) == 5, prewarm_calls
     assert answers[-1][0] == "Queued Pre-Warm for 5 file(s)"
-    assert any(b.text == "✓ Warmed" for b in batch_msg.reply_markup.inline_keyboard[0])
+    assert any(b.text == "✓ Warm" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Tap ⇄ Tailnet/LAN (dlact:rb) -> updates links & preserves ✓ Warmed state!
+    # Tap ⇄ Tailnet/LAN (dlact:rb) -> updates links, compact route button (⇄ TS), & preserves ✓ Warm state!
     await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{batch_id}:tailnet", batch_msg))
     assert "https://box.ts.net:8000/dl/TOK111/" in batch_msg.text
     assert "<blockquote expandable>" in batch_msg.text
     assert answers[-1][0] == "Route: TAILNET"
-    assert any(b.text == "✓ Warmed" for b in batch_msg.reply_markup.inline_keyboard[0])
+    assert any(b.text == "✓ Warm" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Verify ▶ Episodes URL button presence & localhost rejection
-    assert any(b.text == "▶ Episodes" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
+    # Verify ☰ Eps + ▶ VLC URL button presence & localhost rejection
+    assert any(b.text == "☰ Eps" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
+    assert any(b.text == "▶ VLC" and "/dl/TOK111/vlc-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
     assert local_download_hooks._valid_tg_button_url("http://192.168.1.50:8000/dl/a") is True
     assert local_download_hooks._valid_tg_button_url("http://localhost:8000/dl/a") is False
 
@@ -280,12 +283,30 @@ async def main():
     assert mxp_resp.status_code == 200
     assert "Episodes · 5" in mxp_html
     assert mxp_html.count("▶ MX Pro") == 6  # subtitle + 5 episode buttons
-    assert "intent://box.ts.net:8000/dl/TOK111/" in mxp_html
+    assert "▶ Play All in VLC" in mxp_html
+    assert mxp_html.count(">▶ VLC</a>") == 5
     assert "package=com.mxtech.videoplayer.pro" in mxp_html
+    assert "package=org.videolan.vlc" in mxp_html
     assert f"box.ts.net:8000/dl/TOK111/playlist/{batch_id}.m3u" in mxp_html
     assert "ts_ep_last_" in mxp_html
 
-    # Verify XSS escaping & route switch pill inside Episodes batch launcher
+    # Verify /dl/{token}/vlc-playlist/{batch_id} route targets org.videolan.vlc with .m3u & Episodes fallback
+    vlc_resp = await stream_routes.vlc_playlist_launch_handler(
+        req_lan, "TOK111", batch_id, route="lan", token_data={"is_admin": True}
+    )
+    vlc_html = vlc_resp.body.decode("utf-8")
+    assert vlc_resp.status_code == 200
+    assert "package=org.videolan.vlc" in vlc_html
+    assert "type=audio/x-mpegurl" in vlc_html
+    assert f"192.168.1.50:8000/dl/TOK111/playlist/{batch_id}.m3u" in vlc_html
+    assert "Open Episodes Page" in vlc_html
+
+    # Verify duplicate-caption hiding & XSS escaping on Episodes batch launcher
+    assert ls._is_duplicate_caption(
+        "The First Order - S1 E01 [E-Sub] [4K 10bit] @Donghua_Sig.mkv",
+        "The First Order - S1 E01 [E-Sub] [4K 10bit] @Donghua_Sigmas.mkv",
+    ) is True
+    assert ls._is_duplicate_caption("VID_991.mkv", "Episode 01 Finale") is False
     xss_bid = await ls.save_playlist([
         {"name": 'Ep1 "><script>alert(1)</script>.mkv', "caption": '<img src=x onerror=alert(2)>', "encoded": enc_ok, "size": 2048},
         {"name": "Ep2.mkv", "caption": "Episode 02", "encoded": enc_ok, "size": 4096},

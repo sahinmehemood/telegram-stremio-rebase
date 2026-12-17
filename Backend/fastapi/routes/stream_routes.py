@@ -419,6 +419,20 @@ async def mx_launch_handler(
     )
 
 
+def _resolve_playlist_route_ctx(request: Request, route: str = ""):
+    settings = SettingsManager.current()
+    base_url = ls.resolve_request_base_url(request, settings, route_override=route)
+    if not base_url:
+        base_url = str(request.base_url).rstrip("/")
+    lan_url = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
+    tail_url = str(getattr(settings, "base_url", "") or "").rstrip("/")
+    active_route = route if route in ("lan", "tailnet") else (
+        "lan" if (lan_url and base_url == lan_url) else ("tailnet" if tail_url else "")
+    )
+    qs = f"?route={quote(active_route, safe='')}" if active_route in ("lan", "tailnet") else ""
+    return base_url, lan_url, tail_url, active_route, qs
+
+
 @router.get("/dl/{token}/mx-playlist/{batch_id}")
 async def mx_playlist_launch_handler(
     request: Request,
@@ -434,17 +448,7 @@ async def mx_playlist_launch_handler(
     doc = await ls.get_playlist(batch_id)
     if not doc or not doc.get("entries"):
         raise HTTPException(status_code=404, detail="Playlist not found or expired")
-    settings = SettingsManager.current()
-    base_url = ls.resolve_request_base_url(request, settings, route_override=route)
-    if not base_url:
-        base_url = str(request.base_url).rstrip("/")
-
-    lan_url = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
-    tail_url = str(getattr(settings, "base_url", "") or "").rstrip("/")
-    active_route = route if route in ("lan", "tailnet") else (
-        "lan" if (lan_url and base_url == lan_url) else ("tailnet" if tail_url else "")
-    )
-    qs = f"?route={quote(active_route, safe='')}" if active_route in ("lan", "tailnet") else ""
+    base_url, lan_url, tail_url, active_route, qs = _resolve_playlist_route_ctx(request, route)
     playlist_url = f"{base_url}/dl/{token}/playlist/{batch_id}.m3u{qs}"
 
     switch_route_url = ""
@@ -478,6 +482,37 @@ async def mx_playlist_launch_handler(
             active_route=active_route,
             switch_route_url=switch_route_url,
             switch_route_label=switch_route_label,
+        ),
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/dl/{token}/vlc-playlist/{batch_id}")
+async def vlc_playlist_launch_handler(
+    request: Request,
+    token: str,
+    batch_id: str,
+    route: str = "",
+    token_data: dict = Depends(verify_token),
+):
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    if ls is None:
+        raise HTTPException(status_code=503, detail="Launcher unavailable")
+    doc = await ls.get_playlist(batch_id)
+    if not doc or not doc.get("entries"):
+        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    base_url, _lan_url, _tail_url, _active_route, qs = _resolve_playlist_route_ctx(request, route)
+    playlist_url = f"{base_url}/dl/{token}/playlist/{batch_id}.m3u{qs}"
+    episodes_url = f"{base_url}/dl/{token}/mx-playlist/{batch_id}{qs}"
+    count = len(doc["entries"])
+    return PlainResponse(
+        content=ls.render_vlc_launcher_html(
+            playlist_url,
+            title=f"Playlist ({count} files)",
+            mime_type="audio/x-mpegurl",
+            episodes_url=episodes_url,
         ),
         media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},

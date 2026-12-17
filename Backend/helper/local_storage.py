@@ -636,10 +636,16 @@ async def clear_playlists() -> int:
     return count
 
 
-# ── MX Player Pro Intent Launcher ─────────────────────────────────────────────
+# ── Android Player Intent Launchers (MX Player Pro / VLC) ─────────────────────
 
-def build_mx_intent_uri(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
-    """Build an Android intent:// URI targeting MX Player Pro cleanly."""
+def build_player_intent_uri(
+    stream_url: str,
+    *,
+    package: str,
+    title: str = "",
+    mime_type: str = "video/*",
+) -> str:
+    """Build an Android intent:// URI targeting a specific Android media player."""
     url = str(stream_url or "").strip()
     if url.startswith("https://"):
         scheme, rest = "https", url[8:]
@@ -651,26 +657,58 @@ def build_mx_intent_uri(stream_url: str, title: str = "", mime_type: str = "vide
     safe_mime = str(mime_type or "video/*").split(";")[0].strip() or "video/*"
     return (
         f"intent://{rest}#Intent;"
-        f"package=com.mxtech.videoplayer.pro;"
+        f"package={package};"
         f"scheme={scheme};"
         f"type={safe_mime}"
         f"{title_part};end"
     )
 
 
-def render_mx_launcher_html(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
-    """Render a minimal, XSS-safe launcher page that opens Android MX Player Pro."""
+def build_mx_intent_uri(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
+    """Build an Android intent:// URI targeting MX Player Pro cleanly."""
+    return build_player_intent_uri(
+        stream_url, package="com.mxtech.videoplayer.pro", title=title, mime_type=mime_type,
+    )
+
+
+def build_vlc_intent_uri(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
+    """Build an Android intent:// URI targeting VLC for Android cleanly."""
+    return build_player_intent_uri(
+        stream_url, package="org.videolan.vlc", title=title, mime_type=mime_type,
+    )
+
+
+def _render_app_launcher_html(
+    stream_url: str,
+    *,
+    app_name: str,
+    package: str,
+    title: str = "",
+    mime_type: str = "video/*",
+    alt_url: str = "",
+    alt_label: str = "",
+    copy_label: str = "Copy Direct Link",
+) -> str:
+    """Render a minimal, XSS-safe Android intent:// launcher page."""
     clean_title = str(title or "Video Stream").strip() or "Video Stream"
-    intent_pro = build_mx_intent_uri(stream_url, title=clean_title, mime_type=mime_type)
+    intent_uri = build_player_intent_uri(
+        stream_url, package=package, title=clean_title, mime_type=mime_type,
+    )
     esc_title = html.escape(clean_title, quote=True)
-    esc_intent = html.escape(intent_pro, quote=True)
+    esc_app = html.escape(app_name, quote=True)
+    esc_intent = html.escape(intent_uri, quote=True)
     esc_stream = html.escape(stream_url, quote=True)
-    js_intent = json.dumps(intent_pro)
+    js_intent = json.dumps(intent_uri)
     js_stream = json.dumps(stream_url)
+    alt_btn = (
+        f"<a class='btn sec' href=\"{html.escape(alt_url, quote=True)}\">{html.escape(alt_label)}</a>"
+        if alt_url and alt_label else
+        f"<a class='btn sec' href=\"{esc_stream}\">Download / Browser</a>"
+    )
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>{esc_title} · MX Player Pro</title>"
+        f"<title>{esc_title} · {esc_app}</title>"
         "<style>"
         "body{font-family:system-ui,-apple-system,sans-serif;background:#0e1015;color:#e6edf3;"
         "display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:20px}"
@@ -684,10 +722,10 @@ def render_mx_launcher_html(stream_url: str, title: str = "", mime_type: str = "
         ".sec{background:#212734;color:#dce2ea;border:1px solid #2e3747}"
         "</style></head><body><div class='card'>"
         f"<h1>{esc_title}</h1>"
-        "<p>Launching MX Player Pro…</p>"
-        f"<a class='btn pri' href=\"{esc_intent}\">Open in MX Player Pro</a>"
-        f"<button type='button' class='btn sec' onclick='copyUrl(this)'>Copy Direct Link</button>"
-        f"<a class='btn sec' href=\"{esc_stream}\">Download / Browser</a>"
+        f"<p>Launching {esc_app}…</p>"
+        f"<a class='btn pri' href=\"{esc_intent}\">Open in {esc_app}</a>"
+        f"<button type='button' class='btn sec' onclick='copyUrl(this)'>{html.escape(copy_label)}</button>"
+        f"{alt_btn}"
         "</div><script>"
         f"var _u={js_intent},_s={js_stream};"
         "function copyUrl(btn){"
@@ -698,6 +736,30 @@ def render_mx_launcher_html(stream_url: str, title: str = "", mime_type: str = "
         "document.body.appendChild(a);a.select();document.execCommand('copy');document.body.removeChild(a);if(cb)cb();}catch(e){}}"
         "setTimeout(function(){try{window.location.href=_u;}catch(e){}},120);"
         "</script></body></html>"
+    )
+
+
+def render_mx_launcher_html(stream_url: str, title: str = "", mime_type: str = "video/*") -> str:
+    """Render a minimal, XSS-safe launcher page that opens Android MX Player Pro."""
+    return _render_app_launcher_html(
+        stream_url, app_name="MX Player Pro", package="com.mxtech.videoplayer.pro",
+        title=title, mime_type=mime_type,
+    )
+
+
+def render_vlc_launcher_html(
+    stream_url: str,
+    title: str = "",
+    mime_type: str = "audio/x-mpegurl",
+    *,
+    episodes_url: str = "",
+) -> str:
+    """Render a minimal, XSS-safe launcher page that opens VLC for Android."""
+    return _render_app_launcher_html(
+        stream_url, app_name="VLC", package="org.videolan.vlc",
+        title=title, mime_type=mime_type,
+        alt_url=episodes_url, alt_label="Open Episodes Page" if episodes_url else "",
+        copy_label="Copy .m3u URL",
     )
 
 
@@ -712,6 +774,22 @@ def _human_bytes(n: int) -> str:
     return ""
 
 
+def _is_duplicate_caption(name: str, caption: str) -> bool:
+    """Hide captions that repeat or barely vary from the filename (e.g. truncated @tag)."""
+    cap_l = str(caption or "").strip().lower()
+    name_l = str(name or "").strip().lower()
+    if not cap_l:
+        return True
+    if cap_l in name_l or name_l in cap_l:
+        return True
+    stem = lambda s: re.sub(r"@\S+|\.[a-z0-9]{2,4}$", "", s)
+    t_name = set(re.findall(r"[a-z0-9]+", stem(name_l)))
+    t_cap = set(re.findall(r"[a-z0-9]+", stem(cap_l)))
+    if not t_cap or not t_name:
+        return False
+    return (len(t_name & t_cap) / len(t_name | t_cap)) >= 0.75
+
+
 def render_batch_episodes_html(
     batch_id: str,
     episodes: List[dict],
@@ -721,7 +799,7 @@ def render_batch_episodes_html(
     switch_route_url: str = "",
     switch_route_label: str = "",
 ) -> str:
-    """Render a minimal 1-tap MX Player Pro episode launcher page for a batch."""
+    """Render a minimal 1-tap MX Player Pro + VLC episode launcher page for a batch."""
     count = len(episodes)
     route_tag = "LAN" if active_route == "lan" else ("Tailnet" if active_route == "tailnet" else "")
     badge_html = f"<span class='pill'>{html.escape(route_tag)}</span>" if route_tag else ""
@@ -729,6 +807,17 @@ def render_batch_episodes_html(
         f"<a class='pill link' href=\"{html.escape(switch_route_url, quote=True)}\">{html.escape(switch_route_label)}</a>"
         if switch_route_url and switch_route_label else ""
     )
+
+    esc_pl = html.escape(playlist_url, quote=True) if playlist_url else ""
+    vlc_pl_html = ""
+    if playlist_url:
+        vlc_pl_intent = build_vlc_intent_uri(playlist_url, title=f"Playlist ({count})", mime_type="audio/x-mpegurl")
+        vlc_pl_html = (
+            "<div class='pl-bar'>"
+            "<span class='pl-lbl'>Playlist (.m3u)</span>"
+            f"<a class='btn sec sm' href=\"{html.escape(vlc_pl_intent, quote=True)}\">▶ Play All in VLC</a>"
+            "</div>"
+        )
 
     rows_html = []
     for idx, ep in enumerate(episodes):
@@ -738,14 +827,14 @@ def render_batch_episodes_html(
         size_txt = _human_bytes(int(ep.get("size") or 0))
         _s, _e, ep_lbl = extract_episode_info(name, caption)
         badge = ep_lbl or f"#{idx + 1:02d}"
-        intent_uri = build_mx_intent_uri(stream_url, title=name, mime_type="video/*")
+        mx_intent = build_mx_intent_uri(stream_url, title=name, mime_type="video/*")
+        vlc_intent = build_vlc_intent_uri(stream_url, title=name, mime_type="video/*")
 
-        meta_parts = [p for p in (size_txt,) if p]
         cap_html = ""
-        if caption and caption.lower() not in name.lower():
+        if not _is_duplicate_caption(name, caption):
             short_cap = caption[:110] + ("…" if len(caption) > 110 else "")
             cap_html = f"<div class='cap'>{html.escape(short_cap)}</div>"
-        meta_html = f"<div class='meta'>{html.escape(' · '.join(meta_parts))}</div>" if meta_parts else ""
+        meta_html = f"<div class='meta'>{html.escape(size_txt)}</div>" if size_txt else ""
 
         rows_html.append(
             f"<div class='ep' data-idx='{idx}'>"
@@ -756,13 +845,13 @@ def render_batch_episodes_html(
             f"{cap_html}{meta_html}"
             "</div>"
             "<div class='ep-act'>"
-            f"<a class='btn pri' href=\"{html.escape(intent_uri, quote=True)}\" onclick='markOpen({idx})'>▶ MX Pro</a>"
+            f"<a class='btn pri' href=\"{html.escape(mx_intent, quote=True)}\" onclick='markOpen({idx})'>▶ MX Pro</a>"
+            f"<a class='btn sec' href=\"{html.escape(vlc_intent, quote=True)}\" onclick='markOpen({idx})'>▶ VLC</a>"
             f"<button type='button' class='btn sec' data-url=\"{html.escape(stream_url, quote=True)}\" onclick='copyItem(this)'>Copy</button>"
             "</div>"
             "</div>"
         )
 
-    esc_pl = html.escape(playlist_url, quote=True) if playlist_url else ""
     footer_btns = []
     if esc_pl:
         footer_btns.append(f"<a class='btn sec' href=\"{esc_pl}\" download>Download .m3u</a>")
@@ -783,7 +872,10 @@ def render_batch_episodes_html(
         ".pills{display:flex;gap:6px;align-items:center}"
         ".pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:#1b2230;color:#9cc2ff;border:1px solid #2b3548;text-decoration:none}"
         ".pill.link{color:#dce2ea;background:#161a22}"
-        ".sub{font-size:12px;color:#8b949e;margin:0 0 14px}"
+        ".sub{font-size:12px;color:#8b949e;margin:0 0 12px}"
+        ".pl-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#131720;"
+        "border:1px solid #232b38;border-radius:12px;padding:8px 12px;margin-bottom:12px}"
+        ".pl-lbl{font-size:12px;color:#8b949e}"
         ".ep{background:#161a22;border:1px solid #262e3b;border-radius:14px;padding:12px 14px;margin-bottom:10px;display:flex;flex-direction:column;gap:10px}"
         ".ep.is-last{border-color:#4b7bec}"
         ".ep.is-next{border-color:#3b82f6;background:#151c29}"
@@ -796,8 +888,9 @@ def render_batch_episodes_html(
         ".cap{font-size:12px;color:#9aa4b2;margin-top:3px;word-break:break-word}"
         ".meta{font-size:11.5px;color:#7d8590;margin-top:4px}"
         ".ep-act{display:flex;gap:8px}"
-        ".btn{display:inline-flex;align-items:center;justify-content:center;padding:9px 14px;border-radius:10px;"
-        "font-size:13px;font-weight:600;text-decoration:none;border:0;cursor:pointer}"
+        ".btn{display:inline-flex;align-items:center;justify-content:center;padding:9px 13px;border-radius:10px;"
+        "font-size:13px;font-weight:600;text-decoration:none;border:0;cursor:pointer;white-space:nowrap}"
+        ".btn.sm{padding:6px 11px;font-size:12px;border-radius:8px}"
         ".pri{flex:1;background:#60a5fa;color:#081424}"
         ".sec{background:#212734;color:#dce2ea;border:1px solid #2e3747}"
         ".foot{display:flex;gap:8px;margin-top:14px}"
@@ -807,7 +900,8 @@ def render_batch_episodes_html(
         f"<h1>Episodes · {count}</h1>"
         f"<div class='pills'>{badge_html}{switch_html}</div>"
         "</div>"
-        "<p class='sub'>Tap ▶ MX Pro to play directly in MX Player Pro.</p>"
+        "<p class='sub'>Tap ▶ MX Pro or ▶ VLC to stream directly.</p>"
+        f"{vlc_pl_html}"
         f"{''.join(rows_html)}"
         f"{footer_html}"
         "</div><script>"
