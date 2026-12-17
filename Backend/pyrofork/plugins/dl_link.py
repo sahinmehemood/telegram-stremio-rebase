@@ -232,7 +232,7 @@ def _format_pool_reply(name: str, size: int, link, already_pooled: bool) -> str:
     verb = "Already in" if already_pooled else "Copied to"
     links_html = _format_links_block(link) if isinstance(link, list) else f"<code>{link}</code>"
     return (
-        f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
+        f"📄 <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
         f"{links_html}\n\n"
         f"<i>{verb} DL Channel · bot pool ({bots} bot{'s' if bots != 1 else ''}, userbot not used)</i>"
     )
@@ -518,11 +518,11 @@ async def _send_batch_summary(
     playlist_items = []
     for e in entries_sorted:
         if e.get("error"):
-            blocks.append(f"⚠️ <code>{escape(e['name'])}</code> — {escape(e['error'])}")
+            blocks.append(f"⚠️ <b>{escape(e['name'])}</b> — {escape(e['error'])}")
             continue
         links = e["links"]
         blocks.append(
-            f"📄 <code>{escape(e['name'])}</code> ({human_size(e['size'])})"
+            f"📄 <b>{escape(e['name'])}</b> ({human_size(e['size'])})"
             f"{' · already pooled' if e.get('pooled') else ''}\n{_format_links_block(links)}"
         )
         playlist_items.append({
@@ -757,7 +757,7 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
         reply_body = _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
     else:
         reply_body = (
-            f"📄 <code>{escape(info['name'])}</code> · <b>{human_size(info['size'])}</b>\n\n"
+            f"📄 <b>{escape(info['name'])}</b> · <b>{human_size(info['size'])}</b>\n\n"
             f"{_format_links_block(info['links'])}\n\n"
             "<i>Userbot stream · keep link private</i>"
         )
@@ -891,7 +891,7 @@ async def send_link(client: Client, message: Message, target: Message,
     )
     await _reply_with_safe_markup(
         message,
-        f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
+        f"📄 <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
         f"{_format_links_block(links)}\n\n"
         "<i>Userbot stream · keep link private</i>",
         markup=markup,
@@ -1049,7 +1049,7 @@ async def _dl_list(client: Client, message: Message, query: str) -> None:
         when = (datetime.fromtimestamp(d["pooled_at"]).strftime("%d %b")
                 if d["pooled_at"] else "?")
         lines.append(
-            f"{'📌 ' if d['pinned'] else ''}📄 <code>{escape(d['name'])}</code> · "
+            f"{'📌 ' if d['pinned'] else ''}📄 <b>{escape(d['name'])}</b> · "
             f"{human_size(d['size'])} · {when}\n{_format_links_block(links)}")
     header = "🗂 <b>DL Index</b>" + (f" · “{escape(query)}”" if query else "")
     await message.reply_text(

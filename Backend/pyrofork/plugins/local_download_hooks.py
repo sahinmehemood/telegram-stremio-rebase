@@ -579,7 +579,7 @@ async def _run_download(item: DownloadItem) -> None:
 
     links = _build_links_for_item(item.token, item.encoded, item.name)
     saved_text = (
-        f"💾 <b>Saved to storage</b> · <code>{escape(item.name)}</code> · <b>{human_size(written)}</b>\n\n"
+        f"💾 <b>Saved to storage</b> · <b>{escape(item.name)}</b> · <b>{human_size(written)}</b>\n\n"
         f"{_format_links_html(links)}\n\n"
         "<i>Streaming from disk · zero Telegram fetch</i>"
     )
@@ -1311,7 +1311,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
                 is_pinned = bool(doc and doc.get("pinned"))
                 new_text = (
-                    f"💾 <b>Saved to storage</b> · <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
+                    f"💾 <b>Saved to storage</b> · <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
                     f"{_format_links_html(links)}\n\n"
                     "<i>Streaming from disk · zero Telegram fetch</i>"
                 )
@@ -1324,7 +1324,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     new_text = dl_link._format_pool_reply(name, size, links, already_pooled=True)
                 else:
                     new_text = (
-                        f"📄 <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
+                        f"📄 <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
                         f"{_format_links_html(links)}\n\n"
                         "<i>Userbot stream · keep link private</i>"
                     )
@@ -1467,7 +1467,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 eenc = str(ent.get("encoded") or "")
                 esz = int(ent.get("size") or 0)
                 elinks = _links_for_route(token, eenc, ename, route=target_rt)
-                blocks.append(f"📄 <code>{escape(ename)}</code> ({dl_link.human_size(esz)})\n{_format_links_html(elinks)}")
+                blocks.append(f"📄 <b>{escape(ename)}</b> ({dl_link.human_size(esz)})\n{_format_links_html(elinks)}")
             mode_note = f"{'LAN' if target_rt == 'lan' else 'Tailnet'} · keep links private"
             msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, f"\n\n<i>{mode_note}</i>", max_chars=3500)
             b_markup = build_batch_dl_markup(
