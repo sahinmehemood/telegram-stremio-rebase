@@ -137,8 +137,8 @@ async def _run_warm(item: pw.WarmItem) -> None:
     if aborted:
         await _notify_dm(
             item,
-            f"⏸ <b>Pre-Warm paused/cancelled</b> for <code>{escape(item.name or 'file')}</code> "
-            f"({fetched_mb:.1f} MiB cached before stopping).",
+            f"⏸ <b>Pre-Warm stopped</b> — <code>{escape(item.name or 'file')}</code> "
+            f"({fetched_mb:.1f} MiB)",
         )
         return
     STATS["last_warm_ts"] = time.time()
@@ -148,8 +148,8 @@ async def _run_warm(item: pw.WarmItem) -> None:
     )
     await _notify_dm(
         item,
-        f"🔥 <b>Pre-Warm ready</b> — <code>{escape(item.name or 'file')}</code>\n"
-        f"Cached <b>{fetched_mb:.1f} MiB</b> (head {policy.head_mb} MB + tail {policy.tail_mb} MB).",
+        f"🔥 <b>Pre-Warm ready</b> — <code>{escape(item.name or 'file')}</code> "
+        f"({fetched_mb:.1f} MiB · {policy.head_mb}/{policy.tail_mb} MB)",
     )
 
 
@@ -285,10 +285,10 @@ async def prewarm_command(client: Client, message: Message):
     media = dl_link.media_of(target) if target is not None else None
     if media is None:
         await message.reply_text(
-            "Reply to a file in this chat with /prewarm to cache its head & tail chunks.\n"
-            "/prewarm status — check Pre-Warm stats.\n"
-            "/prewarm cancel — stop current/queued pre-warms.",
+            "Reply to a file with <code>/prewarm</code> to cache head &amp; tail chunks.\n"
+            "<code>/prewarm status</code> · <code>/prewarm cancel</code> · <code>/prewarm clear</code>",
             quote=True,
+            parse_mode=enums.ParseMode.HTML,
         )
         return
 
@@ -333,8 +333,8 @@ async def prewarm_command(client: Client, message: Message):
     if _planner.offer(item, policy, date.today()):
         _ensure_worker()
         await message.reply_text(
-            f"🔥 Queued Pre-Warm for <code>{escape(name)}</code> "
-            f"(head {policy.head_mb} MB + tail {policy.tail_mb} MB).",
+            f"🔥 <b>Queued Pre-Warm</b> — <code>{escape(name)}</code> "
+            f"({policy.head_mb}/{policy.tail_mb} MB)",
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )

@@ -661,7 +661,7 @@ def test_forward_from_dl_channel_links_original_post():
         assert client.copies == []  # already pooled: no copy
         assert STUBS.captured == [{"chat_id": 1234567890, "msg_id": 321}], STUBS.captured
         assert store == {"UNIQ1": {"msg_id": 321}}, store
-        assert "Already in your DL Channel" in msg.replies[0]
+        assert "Already in DL Channel" in msg.replies[0]
     run(main())
 
 

@@ -199,13 +199,9 @@ def _format_pool_reply(name: str, size: int, link: str, already_pooled: bool) ->
     bots = _pool_bot_count()
     verb = "Already in" if already_pooled else "Copied to"
     return (
-        "🔗 <b>Your stream / download link</b>\n\n"
-        f"📄 <code>{escape(name)}</code> ({human_size(size)})\n\n"
+        f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
         f"<code>{link}</code>\n\n"
-        f"{verb} your DL Channel — served by the bot pool "
-        f"({bots} bot{'s' if bots != 1 else ''}), userbot not used. "
-        "Works in browsers and players (VLC, MX Player, mpv). "
-        "Keep it private — it carries your personal token."
+        f"<i>{verb} DL Channel · bot pool ({bots} bot{'s' if bots != 1 else ''}, userbot not used)</i>"
     )
 
 
@@ -514,10 +510,9 @@ async def _flush_batch(user_id: int) -> None:
     anchor = window["held"][0]
     try:
         await anchor.reply_text(
-            "🔗 <b>Your stream / download links</b>\n\n"
+            f"🔗 <b>Batch · {len(links)} links</b>\n\n"
             + "\n\n".join(lines)
-            + "\n\nServed by the bot pool from your DL Channel, userbot not used. "
-              "Keep the links private — they carry your personal token.",
+            + "\n\n<i>DL Channel · bot pool, userbot not used · keep links private</i>",
             quote=True,
             parse_mode=enums.ParseMode.HTML,
             disable_web_page_preview=True,
@@ -526,7 +521,7 @@ async def _flush_batch(user_id: int) -> None:
             data = BytesIO(build_m3u(links).encode("utf-8"))
             await anchor.reply_document(
                 data, file_name="dl-batch.m3u",
-                caption="🎵 One playlist with every link above — open it in VLC, MX Player or mpv.",
+                caption="🎵 Playlist (.m3u) for VLC / MX Player / mpv",
                 quote=True,
             )
     except Exception as exc:
@@ -569,11 +564,9 @@ async def send_link(client: Client, message: Message, target: Message) -> None:
     link = build_link(base_url, token, encoded, name)
 
     await message.reply_text(
-        "🔗 <b>Your stream / download link</b>\n\n"
-        f"📄 <code>{escape(name)}</code> ({human_size(size)})\n\n"
+        f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
         f"<code>{link}</code>\n\n"
-        "Works in browsers and players (VLC, MX Player, mpv). "
-        "Keep it private — it carries your personal token.",
+        "<i>Userbot stream · keep link private</i>",
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -589,15 +582,12 @@ async def _reply_channel_id(client: Client, message: Message, fwd) -> None:
     if dl_id is not None and int(dl_id) == int(chat_id):
         note = "This is your configured DL Channel."
     else:
-        note = ("Paste this ID into Settings → DL Channel to make it your "
-                "DM Link pool channel.")
+        note = "Paste into Settings → DL Channel."
     await message.reply_text(
-        "📣 <b>Channel ID</b>\n\n"
-        f"{('<b>' + escape(title) + '</b>\n') if title else ''}"
-        f"<code>{chat_id}</code>\n\n"
-        f"{note}\n"
-        "No link was created for this forwarded file — reply to it with /dl "
-        "if you wanted one.",
+        "📣 <b>Channel ID</b>\n"
+        f"{('<b>' + escape(title) + '</b> · ') if title else ''}"
+        f"<code>{chat_id}</code>\n"
+        f"<i>{note} Reply /dl for a link.</i>",
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -733,9 +723,9 @@ async def _dl_list(client: Client, message: Message, query: str) -> None:
         when = (datetime.fromtimestamp(d["pooled_at"]).strftime("%d %b")
                 if d["pooled_at"] else "?")
         lines.append(
-            f"{'📌 ' if d['pinned'] else ''}📄 <code>{escape(d['name'])}</code> "
-            f"({human_size(d['size'])}) · {when}\n<code>{link}</code>")
-    header = "🗂 <b>DL Index</b>" + (f" — matching “{escape(query)}”" if query else " — most recent")
+            f"{'📌 ' if d['pinned'] else ''}📄 <code>{escape(d['name'])}</code> · "
+            f"{human_size(d['size'])} · {when}\n<code>{link}</code>")
+    header = "🗂 <b>DL Index</b>" + (f" · “{escape(query)}”" if query else "")
     await message.reply_text(
         header + "\n\n" + "\n\n".join(lines),
         quote=True,
@@ -1075,14 +1065,10 @@ async def dl_command(client: Client, message: Message):
     target = message.reply_to_message
     if target is None or media_of(target) is None:
         await message.reply_text(
-            "Reply to a file in this chat with /dl and I'll give you its stream link.\n"
-            "/dl list [name] (or /dllist) — browse the DL Index of pooled files.\n"
-            "/dl pin — reply to a pooled file to protect it from expiry.\n"
-            "/dl sweep — delete expired & orphaned DL Index entries now.\n"
-            "/dl clear (or /cleardl) — delete all pooled DL links.\n"
-            "Tip: you don't need the command for new files — just send the file and "
-            "I'll reply with the link automatically.",
+            "Reply to a file with <code>/dl</code> for its link.\n"
+            "<code>/dl list [q]</code> · <code>/dl pin</code> · <code>/dl sweep</code> · <code>/dl clear</code>",
             quote=True,
+            parse_mode=enums.ParseMode.HTML,
         )
         return
     try:

@@ -36,8 +36,7 @@ async def send_start_message(client: Client, message: Message):
                 links = f"🧩 <b>Addon Manifest URL:</b>\n<code>{addon_url}</code>"
 
             await message.reply_text(
-                '🎉 <b>Welcome to the Telegram Stremio Media Server!</b>\n\n'
-                'Here are your personal links:\n\n' + links,
+                '<b>Telegram Stremio</b>\n\n' + links,
                 quote=True,
                 parse_mode=enums.ParseMode.HTML
             )
@@ -90,8 +89,7 @@ async def send_start_message(client: Client, message: Message):
             links = f"🧩 <b>Addon Manifest URL:</b>\n<code>{addon_url}</code>"
 
         await message.reply_text(
-            '🎉 <b>Welcome back to the Telegram Stremio Subscription Manager!</b>\n\n'
-            'Your subscription is active. Here are your personal links:\n\n' + links,
+            '<b>Telegram Stremio</b> · <i>Active</i>\n\n' + links,
             quote=True,
             parse_mode=enums.ParseMode.HTML
         )
