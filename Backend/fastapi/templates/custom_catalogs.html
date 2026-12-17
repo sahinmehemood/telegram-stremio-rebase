@@ -203,7 +203,7 @@
       </span>
     </summary>
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-      <p class="muted text-sm">Toggles save instantly. Sync rebuilds them across your library.</p>
+      <p class="muted text-sm">Saves on toggle</p>
       <button id="auto-sync-btn" onclick="runAutoSync()" class="btn-ui btn-primary sm:w-auto"><i class="fa-solid fa-bolt"></i> Sync</button>
     </div>
     <div id="auto-settings-list" class="mt-5 pt-5 border-t border-border grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -216,7 +216,7 @@
   <details class="fold glass-card rounded-3xl p-5">
     <summary><h2 class="section-title text-lg">Order and hide</h2></summary>
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-      <p class="muted text-sm">Arrange how catalogs appear in Stremio, or hide one from everyone.</p>
+      <p class="muted text-sm">Reorder or hide catalogs</p>
       <button id="save-order-btn" onclick="saveCatalogOrder()" class="btn-ui btn-primary sm:w-auto hidden"><i class="fa-solid fa-floppy-disk"></i> Save order</button>
     </div>
     <div id="catalog-order-list" class="space-y-2">
@@ -259,7 +259,6 @@
         <div class="flex items-center justify-between gap-3 mb-5">
           <div>
             <h2 class="section-title text-lg">Your catalogs</h2>
-            <p class="muted text-sm mt-1">Select one to manage titles.</p>
           </div>
           <button onclick="loadCatalogs()" class="btn-ui btn-ghost w-10 h-10 !p-0" aria-label="Reload catalogs"><i class="fa-solid fa-rotate"></i></button>
         </div>
@@ -281,15 +280,14 @@
             <span id="selected-count-pill" class="pill hidden"></span>
           </div>
           <h2 id="selected-title" class="section-title text-lg">Select a catalog</h2>
-          <p id="selected-subtitle" class="muted text-sm mt-1">Choose a catalog from the left side to add or remove titles.</p>
+          <p id="selected-subtitle" class="muted text-xs mt-1"></p>
         </div>
         <button id="delete-catalog-btn" onclick="deleteSelectedCatalog()" class="btn-ui btn-danger hidden md:w-auto">Delete Catalog</button>
       </div>
 
-      <div id="catalog-empty-guide" class="empty-state p-6 sm:p-8 text-center">
-        <div class="mx-auto mb-3 grid place-items-center w-12 h-12 rounded-full bg-card-high text-text-secondary"><i class="fa-solid fa-layer-group"></i></div>
-        <h3 class="section-title text-lg">No catalog selected</h3>
-        <p class="muted mt-2 text-sm leading-6">Create a catalog or select an existing one. Then search from your existing media library and add titles instantly.</p>
+      <div id="catalog-empty-guide" class="empty-state p-6 text-center">
+        <div class="mx-auto mb-2.5 grid place-items-center w-11 h-11 rounded-full bg-card-high text-text-secondary"><i class="fa-solid fa-layer-group"></i></div>
+        <h3 class="section-title text-base">Select or create a catalog</h3>
       </div>
 
       <div id="catalog-workspace" class="hidden space-y-6">
@@ -313,8 +311,7 @@
           <div id="ws-exclusive-wrap" class="hidden mt-3 space-y-2">
             <label class="toggle-row">
               <span class="min-w-0">
-                <span class="font-semibold text-sm block"><i class="fa-solid fa-lock"></i> Only visible in this catalog</span>
-                <span class="muted text-xs block">Removed from Default, Auto and other catalogs.</span>
+                <span class="font-semibold text-sm block"><i class="fa-solid fa-lock"></i> Exclusive to this catalog</span>
               </span>
               <input type="checkbox" id="ws-exclusive" class="switch-input hidden" onchange="onExclusiveChange()">
               <span class="switch"></span>
@@ -322,8 +319,7 @@
             <div id="ws-search-wrap" class="hidden">
               <label class="toggle-row">
                 <span class="min-w-0">
-                  <span class="font-semibold text-sm block"><i class="fa-solid fa-magnifying-glass"></i> Allow search</span>
-                  <span class="muted text-xs block">Let allowed users find these titles via search.</span>
+                  <span class="font-semibold text-sm block"><i class="fa-solid fa-magnifying-glass"></i> Include in search</span>
                 </span>
                 <input type="checkbox" id="ws-searchable" class="switch-input hidden">
                 <span class="switch"></span>
@@ -331,7 +327,6 @@
             </div>
           </div>
 
-          <p class="muted text-xs mt-3">Applies to every title in this catalog. Fine-tune a single title from its <b>Edit</b> page.</p>
         </div>
 
         <div class="catalog-card p-4 sm:p-5">
@@ -362,8 +357,7 @@
         <div class="border-t pt-5" style="border-color: var(--line);">
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
             <div>
-              <h3 class="section-title text-lg">Titles in this catalog</h3>
-              <p class="muted text-xs mt-1">These are shown in Stremio when the catalog is visible.</p>
+              <h3 class="section-title text-lg">Titles</h3>
             </div>
             <button onclick="loadCatalogItems()" class="btn-ui btn-ghost px-3 py-2 text-sm sm:w-auto">Refresh</button>
           </div>

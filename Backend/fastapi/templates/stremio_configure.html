@@ -112,11 +112,13 @@ h1 { font-size: 1.15rem; font-weight: 600; color: var(--text); margin-bottom: 6p
 
 .steps {
     background: var(--surface); border: 1px solid var(--hairline);
-    border-radius: 0.85rem; padding: 14px 18px; margin: 16px 0;
-    text-align: left; font-size: 0.85rem; color: var(--text-sec);
+    border-radius: 0.85rem; padding: 10px 14px; margin: 14px 0;
+    text-align: left; font-size: 0.82rem; color: var(--text-sec);
 }
+.steps summary { cursor: pointer; font-weight: 600; color: var(--text); list-style: none; display: flex; align-items: center; justify-content: space-between; }
+.steps summary::-webkit-details-marker { display: none; }
 .steps b { color: var(--text); }
-.steps ol { margin-top: 8px; margin-left: 18px; line-height: 1.9; }
+.steps ol { margin-top: 8px; margin-left: 18px; line-height: 1.75; }
 
 .url-box {
     background: color-mix(in srgb, var(--bg) 70%, var(--card));
@@ -154,8 +156,8 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
         <span class="brand-name">TG Stremio</span>
     </div>
 
-    <h1>Install / Update Addon</h1>
-    <p class="sub-title">Add or refresh your personal Telegram library inside Stremio.</p>
+    <h1>Install Addon</h1>
+    <p class="sub-title">Telegram library for Stremio</p>
 
     <div class="info-row">
         <span class="info-label">User</span>
@@ -174,22 +176,21 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
         <i class="fa-solid fa-bolt"></i> Install / Update in Stremio
     </a>
 
-    <div class="steps">
-        <b>Prefer to do it manually?</b>
+    <details class="steps">
+        <summary>Manual URL steps <i class="fa-solid fa-chevron-down text-xs"></i></summary>
         <ol>
-            <li>Open Stremio and go to the <b>Add-ons</b> tab</li>
-            <li>Click the <b>Search / URL</b> field</li>
-            <li>Paste the URL below and press Enter</li>
+            <li>Open Stremio → <b>Add-ons</b></li>
+            <li>Paste the URL below into Search / URL</li>
         </ol>
-    </div>
+    </details>
 
     <div class="url-box" id="murl">{{ manifest_url }}</div>
     <button onclick="copyUrl()" class="btn-copy"><i class="fa-solid fa-copy"></i> Copy URL</button>
 </div>
 
 <div class="card" style="text-align:left">
-    <h1 style="text-align:center"><i class="fa-solid fa-sliders"></i> Personalize</h1>
-    <p class="sub-title" style="text-align:center">Tune quality and catalogs for your install. Re-install after saving.</p>
+    <h1 style="text-align:center"><i class="fa-solid fa-sliders"></i> Preferences</h1>
+    <p class="sub-title" style="text-align:center">Re-install after saving</p>
 
     <div class="cfg-block">
         <div class="cfg-title">Stream quality order</div>
@@ -227,18 +228,18 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
 </div>
 
 <div class="card ob-card" id="ob-card" style="display:none">
-    <h1 style="text-align:center"><i class="fa-solid fa-robot"></i> Your own bots</h1>
-    <p class="sub-title" style="text-align:center">Stream through your own bots. Files are copied to your private channel and removed a day after you last watch them.</p>
+    <h1 style="text-align:center"><i class="fa-solid fa-robot"></i> Own Bots</h1>
+    <p class="sub-title" style="text-align:center">Stream using your own channel &amp; bots</p>
 
-    <div class="steps">
-        <b>Setup</b>
+    <details class="steps">
+        <summary>Setup steps <i class="fa-solid fa-chevron-down text-xs"></i></summary>
         <ol>
             <li>Create a private Telegram channel</li>
-            <li>Add your bots to it as admins</li>
-            <li>Add <b id="ob-helpers"></b> as admin with <b>Post</b> and <b>Delete messages</b> rights</li>
-            <li>Paste the channel ID and your bot tokens below, then verify</li>
+            <li>Add your bots as admins</li>
+            <li>Add <b id="ob-helpers"></b> as admin (Post + Delete)</li>
+            <li>Paste channel ID + tokens below &amp; verify</li>
         </ol>
-    </div>
+    </details>
 
     <div class="cfg-block">
         <div class="cfg-title">Channel ID</div>

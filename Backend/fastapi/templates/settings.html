@@ -4,118 +4,94 @@
 {% block content %}
 
 <style>
-/* ── Backup & Restore ────────────────────────────────────────────────────── */
-.bk-desc { color: var(--text-sec); font-size: 0.85rem; margin-bottom: 1rem; }
-.bk-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.bk-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; }
 @media (max-width: 520px) { .bk-actions { grid-template-columns: 1fr; } }
-.bk-btn { display: flex; align-items: center; gap: 0.85rem; padding: 0.9rem 1.1rem; border-radius: var(--radius-sm); cursor: pointer;
-          text-decoration: none; text-align: left; transition: all .15s;
+.bk-btn { display: flex; align-items: center; gap: .75rem; padding: .8rem .95rem; border-radius: var(--radius-sm); cursor: pointer;
+          text-decoration: none; text-align: left; transition: border-color .15s, transform .15s;
           border: 1px solid var(--border); background: var(--bg); }
-.bk-btn:hover { transform: translateY(-1px); border-color: var(--primary); }
-.bk-btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
-.bk-ic { width: 2.5rem; height: 2.5rem; border-radius: 0.7rem; display: flex; align-items: center; justify-content: center; font-size: 1.05rem; flex-shrink: 0; }
-.bk-export .bk-ic { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); }
+.bk-btn:hover { border-color: var(--primary); }
+.bk-btn:disabled { opacity: .6; cursor: not-allowed; }
+.bk-ic { width: 2.25rem; height: 2.25rem; border-radius: .65rem; display: flex; align-items: center; justify-content: center; font-size: .95rem; flex-shrink: 0; }
+.bk-export .bk-ic { background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); }
 .bk-import .bk-ic { background: color-mix(in srgb, var(--ok) 13%, transparent); color: var(--ok); }
 .bk-txt { display: flex; flex-direction: column; line-height: 1.25; }
-.bk-txt b { font-size: 0.95rem; color: var(--text); }
-.bk-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.9rem; }
-.bk-chip { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.72rem; font-weight: 600; padding: 0.35rem 0.75rem; border-radius: 9999px; color: var(--text-sec); border: 1px solid var(--border); background: var(--bg); }
-.bk-txt small { font-size: 0.75rem; color: var(--text-sec); }
-.bk-status { margin-top: 0.9rem; font-size: 0.85rem; color: var(--text-sec); display: flex; align-items: center; gap: 0.5rem; }
-.bk-warn { color: var(--text-sec); font-size: 0.78rem; margin-top: 0.85rem; }
-.bk-warn i { color: var(--warning, var(--warn)); }
+.bk-txt b { font-size: .9rem; color: var(--text); }
+.bk-txt small { font-size: .74rem; color: var(--text-sec); }
+.bk-status { margin-top: .75rem; font-size: .82rem; color: var(--text-sec); display: flex; align-items: center; gap: .5rem; }
 
 /* ── Toggle switch ───────────────────────────────────────────────────────── */
-.toggle-wrap { display: flex; align-items: center; gap: 0.75rem; cursor: pointer; }
+.toggle-wrap { display: flex; align-items: center; gap: .7rem; cursor: pointer; }
 .toggle-input { position: absolute; opacity: 0; width: 0; height: 0; }
 .toggle-track {
-    display: inline-block; width: 3rem; height: 1.625rem;
+    display: inline-block; width: 2.85rem; height: 1.55rem;
     border-radius: 9999px; background: var(--card-high); border: 1px solid var(--border); box-sizing: border-box;
-    position: relative; transition: background 0.2s ease; flex-shrink: 0;
+    position: relative; transition: background .2s ease; flex-shrink: 0;
 }
 .toggle-track::after {
-    content: ''; position: absolute;
-    top: 2px; left: 2px;
-    width: 20px; height: 20px;
+    content: ''; position: absolute; top: 2px; left: 2px; width: 19px; height: 19px;
     border-radius: 50%; background: var(--text-sec);
     transition: transform .25s var(--spring), background-color .2s var(--ease);
 }
-.toggle-input:checked + .toggle-track { background: var(--primary); }
-.toggle-input:checked + .toggle-track { border-color: var(--primary); }
-.toggle-input:checked + .toggle-track::after { transform: translateX(1.375rem); background: var(--on-primary); }
+.toggle-input:checked + .toggle-track { background: var(--primary); border-color: var(--primary); }
+.toggle-input:checked + .toggle-track::after { transform: translateX(1.3rem); background: var(--on-primary); }
 .toggle-input:focus-visible + .toggle-track { outline: 2px solid var(--primary); outline-offset: 2px; }
-.toggle-label { font-size: 0.9rem; color: var(--text); user-select: none; }
+.toggle-label { font-size: .88rem; color: var(--text); user-select: none; min-width: 0; }
+.toggle-sub { display: block; color: var(--text-sec); font-size: .76rem; margin-top: .1rem; }
 
-/* ── Section cards ───────────────────────────────────────────────────────── */
-.settings-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.35rem 1.5rem; }
-.settings-card h2 { font-size: 1.05rem; font-weight: 600; color: var(--text); margin-bottom: 1rem; display: flex; align-items: center; gap: .55rem; }
-
-.settings-card h2 i { color: var(--primary); font-size: .95rem; }
-@media (max-width: 640px) { .settings-card { padding: 1.1rem 1rem; } }
-
-/* ── Inputs ──────────────────────────────────────────────────────────────── */
-.s-input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: var(--radius-sm); padding: .65rem 1rem; font-size: .9rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+/* ── Inputs & grids ──────────────────────────────────────────────────────── */
+.s-input { width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: var(--radius-sm); padding: .6rem .85rem; font-size: .88rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
 .s-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
-.s-label { display: block; font-size: .72rem; font-weight: 500; color: var(--text-sec); text-transform: uppercase; letter-spacing: .1em; margin-bottom: .45rem; }
+.s-label { display: block; font-size: .7rem; font-weight: 600; color: var(--text-sec); text-transform: uppercase; letter-spacing: .08em; margin-bottom: .4rem; }
+.s-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
+@media (max-width: 560px) { .s-grid, .grid-2 { grid-template-columns: 1fr; } }
 
-/* ── Multi-value list ────────────────────────────────────────────────────── */
-.multi-list-items { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.6rem; }
-.multi-item {
-    display: flex; align-items: center; gap: 0.5rem;
-}
+/* ── Lists & chips ───────────────────────────────────────────────────────── */
+.multi-list-items { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .55rem; }
+.multi-item { display: flex; align-items: center; gap: .45rem; min-width: 0; }
 .multi-item .s-input { flex: 1; }
-.channel-chip { flex: 1; min-width: 0; padding: .6rem .9rem; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: .88rem; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; cursor: default; }
-.s-input[readonly] {
-    opacity: 0.9;
-    background: color-mix(in srgb, var(--primary) 8%, transparent);
-    cursor: default;
-}
-.remove-btn { width: 2.25rem; height: 2.25rem; flex-shrink: 0; background: transparent; border: 1px solid var(--border); color: var(--danger); border-radius: 9999px; font-size: .9rem; line-height: 1; cursor: pointer; transition: background-color .15s var(--ease); display: flex; align-items: center; justify-content: center; }
-.remove-btn:hover { background: color-mix(in srgb, var(--danger) 25%, transparent); }
-.add-row { display: flex; gap: 0.5rem; }
-.add-btn { flex-shrink: 0; padding: .6rem 1.05rem; background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 9999px; font-size: .86rem; font-weight: 500; cursor: pointer; transition: background-color .15s var(--ease); white-space: nowrap; }
+.channel-chip { flex: 1; min-width: 0; padding: .56rem .85rem; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: .86rem; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.s-input[readonly] { opacity: .9; background: color-mix(in srgb, var(--primary) 8%, transparent); cursor: default; }
+.remove-btn { width: 2.15rem; height: 2.15rem; flex-shrink: 0; background: transparent; border: 1px solid var(--border); color: var(--danger); border-radius: 9999px; font-size: .85rem; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background-color .15s; }
+.remove-btn:hover { background: color-mix(in srgb, var(--danger) 20%, transparent); }
+.add-row { display: flex; gap: .45rem; align-items: center; }
+.add-row .s-input { flex: 1; min-width: 0; }
+.add-btn { flex-shrink: 0; padding: .58rem .9rem; background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 9999px; font-size: .82rem; font-weight: 500; cursor: pointer; transition: background-color .15s; white-space: nowrap; }
 .add-btn:hover { background: var(--card-high); }
 
-/* ── Anime channel checkbox ──────────────────────────────────────────────── */
 .auth-item .s-input { min-width: 0; }
-.anime-check {
-    display: inline-flex; align-items: center; gap: 0.35rem; flex-shrink: 0;
-    cursor: pointer; user-select: none; white-space: nowrap;
-    padding: 0.4rem 0.6rem; border-radius: 0.6rem;
-    border: 1px solid var(--border); background: transparent;
-    font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
-    letter-spacing: 0.03em; color: var(--text-sec); transition: all 0.15s;
-}
-.anime-check input { width: 0.95rem; height: 0.95rem; accent-color: var(--primary); cursor: pointer; margin: 0; }
-.anime-check:hover { border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
-.anime-check.is-anime {
-    color: var(--primary);
-    border-color: color-mix(in srgb, var(--primary) 45%, transparent);
-    background: color-mix(in srgb, var(--primary) 12%, transparent);
-}
+.anime-check { display: inline-flex; align-items: center; gap: .3rem; flex-shrink: 0; cursor: pointer; user-select: none; white-space: nowrap; padding: .36rem .55rem; border-radius: .55rem; border: 1px solid var(--border); font-size: .68rem; font-weight: 600; text-transform: uppercase; color: var(--text-sec); }
+.anime-check input { width: .9rem; height: .9rem; accent-color: var(--primary); margin: 0; }
+.anime-check.is-anime { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, transparent); background: color-mix(in srgb, var(--primary) 12%, transparent); }
 
-/* ── Grid helpers ────────────────────────────────────────────────────────── */
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-@media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
-.divider { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
+.divider { border: none; border-top: 1px solid var(--border); margin: 1rem 0; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: .55rem; }
+.stat-box { background: var(--bg); border: 1px solid var(--border); border-radius: .8rem; padding: .6rem .75rem; }
+.stat-box .v { font-size: 1.08rem; font-weight: 600; line-height: 1.2; }
+.stat-box .l { font-size: .72rem; color: var(--text-sec); margin-top: .15rem; }
+.hint { font-size: .78rem; color: var(--text-sec); }
 
-/* ── Stats grid ──────────────────────────────────────────────────────────── */
-.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px,1fr)); gap: 0.75rem; }
-.stat-box {
-    background: var(--bg);
-    border: 1px solid var(--border); border-radius: 0.9rem;
-    padding: 0.75rem 0.9rem;
-}
-.stat-box .v { font-size: 1.3rem; font-weight: 600; }
-.stat-box .l { font-size: .8rem; color: var(--text-sec); }
-.hint { font-size: 0.78rem; color: var(--text-sec); }
+.sess-profile { display: flex; align-items: center; gap: .8rem; padding: .85rem; border-radius: .85rem; border: 1px solid var(--border); background: var(--bg); }
+.sess-avatar { width: 2.6rem; height: 2.6rem; border-radius: 9999px; display: flex; align-items: center; justify-content: center; font-size: 1.05rem; background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); flex-shrink: 0; }
+.sess-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; margin-top: .75rem; }
+@media (max-width: 520px) { .sess-grid { grid-template-columns: 1fr; } }
+.sess-grid > div { padding: .6rem .8rem; border-radius: .75rem; border: 1px solid var(--border); background: var(--bg); }
+.sess-k { display: block; font-size: .66rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-sec); font-weight: 600; }
+.sess-v { display: block; font-weight: 600; margin-top: .15rem; word-break: break-all; font-size: .88rem; }
+.sess-pill { font-size: .62rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; padding: .14rem .5rem; border-radius: 9999px; }
+.sess-pill.on { background: color-mix(in srgb, var(--ok) 13%, transparent); color: var(--ok); }
+.sess-pill.off { background: color-mix(in srgb, var(--warn) 13%, transparent); color: var(--warn); }
+.sess-btn { display: inline-flex; align-items: center; gap: .45rem; padding: .52rem .95rem; border-radius: 9999px; font-weight: 500; font-size: .82rem; cursor: pointer; border: 1px solid var(--border); background: var(--bg); color: var(--text); transition: border-color .15s, background-color .15s; }
+.sess-btn:hover { border-color: var(--primary); background: var(--card-high); }
+.sess-btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+.sess-btn.warn { color: var(--warn); }
+.sess-btn.danger { color: var(--danger); }
 </style>
 
-<!-- Page header -->
 <div class="page-head">
     <div>
         <h1 class="page-title">Settings</h1>
-        <p class="page-sub">Stored in the database. Most changes apply without a restart.</p>
+        <p class="page-sub">Hot-reloads immediately unless noted</p>
     </div>
     <button id="save-btn" data-shortcut-save onclick="saveSettings()"
         class="btn-primary px-5 py-2.5 text-sm hidden md:inline-flex">
@@ -124,819 +100,509 @@
     </button>
 </div>
 
-<div class="space-y-6" id="settings-root">
+<div class="space-y-3" id="settings-root">
 
-    <!-- ── System & Maintenance ─────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-server"></i> System &amp; Maintenance</h2>
+    <p class="label-caps px-1 pt-1">Streaming &amp; Plugins</p>
 
-        <!-- DB & system stats -->
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <label class="s-label" style="margin-bottom:0">Database &amp; System Stats</label>
-            <button class="add-btn" type="button" onclick="loadDbStats(this)">
-                <i class="fa-solid fa-rotate"></i> Refresh
-            </button>
-        </div>
-        <div class="stat-grid" id="stats-grid">
-            <div class="hint" style="grid-column:1/-1"><i class="fa-solid fa-spinner fa-spin"></i> Loading stats…</div>
-        </div>
-
-        <hr class="divider">
-
-        <!-- Live logs -->
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <label class="s-label" style="margin-bottom:0">Logs</label>
-            <div class="flex items-center gap-3 flex-wrap">
-                <label class="anime-check" title="Auto-refresh the log every 2s">
-                    <input type="checkbox" id="log-live-toggle" onchange="toggleLiveLogs()">
-                    <span>Live</span>
-                </label>
-                <button class="add-btn" type="button" onclick="loadLogs(this)">
-                    <i class="fa-solid fa-rotate"></i> Refresh
-                </button>
-                <button class="add-btn" type="button" onclick="window.open('/api/admin/logs/download','_blank')">
-                    <i class="fa-solid fa-download"></i> Download
-                </button>
-            </div>
-        </div>
-        <pre id="log-view" style="background:color-mix(in srgb,var(--bg) 80%,#000);border:1px solid var(--border);
-            border-radius:0.75rem;padding:1rem;font-family:'JetBrains Mono',monospace;font-size:0.75rem;
-            line-height:1.5;color:var(--text);max-height:340px;overflow:auto;white-space:pre-wrap;
-            word-break:break-word;margin:0">Loading logs…</pre>
-
-        <hr class="divider">
-
-        <!-- Restart -->
-        <label class="s-label">Restart App</label>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Pulls the latest code from the upstream repo/branch above and restarts the server.
-            The web app becomes unreachable for a few seconds — this page will reconnect
-            automatically once it's back online.
-        </p>
-        <button id="restart-btn" onclick="restartApp()"
-            class="btn-danger px-6 py-2.5 text-sm">
-            <i class="fa-solid fa-power-off"></i>
-            <span>Restart Now</span>
-        </button>
-    </div>
-
-    <!-- ── General ─────────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-sliders"></i> General</h2>
-        <div class="space-y-4">
+    <!-- ── Streaming Buffer ────────────────────────────────────────────── -->
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-gauge-high"></i><span>Streaming Buffer</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.buffer_enabled else '' }}">{{ 'ON · ' ~ (settings.buffer_profile or 'balanced')|capitalize if settings.buffer_enabled else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Adaptive read-ahead, multi-bot scheduling, FloodWait cooldowns, and RAM/disk chunk cache. Turning off restores upstream streaming.</div>
             <label class="toggle-wrap">
-                <input type="checkbox" class="toggle-input" id="replace_mode"
-                    {% if settings.replace_mode %}checked{% endif %} onchange="toggleDuplicateProtection()">
+                <input type="checkbox" class="toggle-input" id="buffer_enabled"
+                    {% if settings.buffer_enabled %}checked{% endif %} onchange="toggleBufferFields()">
                 <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>Replace Mode</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Overwrite existing media entries on re-index
-                    </span>
-                </span>
+                <span class="toggle-label"><strong>Enable streaming buffer</strong></span>
             </label>
-            <label class="toggle-wrap" id="dup-protect-wrap">
-                <input type="checkbox" class="toggle-input" id="duplicate_protection"
-                    {% if settings.duplicate_protection %}checked{% endif %}>
-                <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>Duplicate Protection</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Skip re-indexing a file that already exists (same name &amp; size). Only active when Replace Mode is off.
-                    </span>
-                </span>
-            </label>
-            <label class="toggle-wrap">
-                <input type="checkbox" class="toggle-input" id="hide_catalog"
-                    {% if settings.hide_catalog %}checked{% endif %}>
-                <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>Hide Catalog</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Hide the public Stremio catalog from unauthenticated users
-                    </span>
-                </span>
-            </label>
-        </div>
-    </div>
 
-    <!-- ── Authentication ──────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-shield-halved"></i> Admin Authentication</h2>
-        <div class="grid-2">
-            <div>
-                <label class="s-label" for="admin_username">Admin Username</label>
-                <input type="text" id="admin_username" class="s-input"
-                    value="{{ settings.admin_username }}" autocomplete="off">
-            </div>
-            <div>
-                <label class="s-label" for="admin_password">Admin Password</label>
-                <div style="position:relative">
-                    <input type="password" id="admin_password" class="s-input"
-                        placeholder="Leave blank to keep current password"
-                        style="padding-right:2.5rem" autocomplete="new-password">
-                    <button type="button" onclick="togglePwdVisibility()"
-                        style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);
-                               background:none;border:none;color:var(--text-sec);cursor:pointer">
-                        <i class="fa-solid fa-eye" id="eye-icon"></i>
+            <div id="buffer-fields" style="margin-top:.85rem;{% if not settings.buffer_enabled %}display:none{% endif %}">
+                <div class="s-grid">
+                    <div>
+                        <label class="s-label" for="buffer_profile">Profile</label>
+                        <select id="buffer_profile" class="s-input" onchange="applyBufferProfile()">
+                            <option value="conservative" {% if settings.buffer_profile == 'conservative' %}selected{% endif %}>Conservative</option>
+                            <option value="balanced" {% if settings.buffer_profile == 'balanced' %}selected{% endif %}>Balanced</option>
+                            <option value="aggressive" {% if settings.buffer_profile == 'aggressive' %}selected{% endif %}>Aggressive</option>
+                            <option value="custom" {% if settings.buffer_profile == 'custom' %}selected{% endif %}>Custom</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="s-label" for="buffer_readahead_mb">Read-ahead (MiB)</label>
+                        <input type="number" id="buffer_readahead_mb" class="s-input" min="2" max="256" step="1"
+                            value="{{ settings.buffer_readahead_mb }}" oninput="updateBufferEstimate()">
+                    </div>
+                    <div>
+                        <label class="s-label" for="buffer_workers">Workers</label>
+                        <input type="number" id="buffer_workers" class="s-input" min="1" max="16" step="1"
+                            value="{{ settings.buffer_workers }}" oninput="updateBufferEstimate()">
+                    </div>
+                    <div>
+                        <label class="s-label" for="buffer_cache_mb">RAM Cache (MiB)</label>
+                        <input type="number" id="buffer_cache_mb" class="s-input" min="0" max="1024" step="1"
+                            value="{{ settings.buffer_cache_mb }}" oninput="updateBufferEstimate()">
+                    </div>
+                    <div>
+                        <label class="s-label" for="buffer_disk_cache_mb">Disk Cache (MiB)</label>
+                        <input type="number" id="buffer_disk_cache_mb" class="s-input" min="0" max="8192" step="1"
+                            value="{{ settings.buffer_disk_cache_mb }}">
+                    </div>
+                    <div>
+                        <label class="s-label" for="buffer_stall_timeout">Stall Timeout (s)</label>
+                        <input type="number" id="buffer_stall_timeout" class="s-input" min="15" max="600" step="1"
+                            value="{{ settings.buffer_stall_timeout }}" oninput="updateBufferEstimate()">
+                    </div>
+                </div>
+
+                <div class="s-grid" style="margin-top:.85rem">
+                    <label class="toggle-wrap">
+                        <input type="checkbox" class="toggle-input" id="buffer_adaptive" {% if settings.buffer_adaptive %}checked{% endif %}>
+                        <span class="toggle-track"></span>
+                        <span class="toggle-label"><strong>Adaptive window</strong></span>
+                    </label>
+                    <label class="toggle-wrap">
+                        <input type="checkbox" class="toggle-input" id="buffer_seek_burst" {% if settings.buffer_seek_burst %}checked{% endif %}>
+                        <span class="toggle-track"></span>
+                        <span class="toggle-label"><strong>Seek burst</strong></span>
+                    </label>
+                    <label class="toggle-wrap">
+                        <input type="checkbox" class="toggle-input" id="flood_alert_enabled" {% if settings.flood_alert_enabled %}checked{% endif %}>
+                        <span class="toggle-track"></span>
+                        <span class="toggle-label"><strong>FloodWait DM alerts</strong></span>
+                    </label>
+                </div>
+
+                <p id="buffer-estimate" class="hint" style="margin-top:.75rem"></p>
+
+                {% if buffer_health and buffer_health.policy %}
+                <div id="buffer-live-stats" style="margin-top:.65rem">
+                    <div class="stat-grid">
+                        <div class="stat-box">
+                            <div class="v tabular" id="buffer-ram-val">{{ (buffer_health['cache']['size_bytes'] / 1048576) | round(1) }} MiB</div>
+                            <div class="l">RAM / {{ (buffer_health['cache']['budget_bytes'] / 1048576) | round(0) }} MiB</div>
+                        </div>
+                        <div class="stat-box">
+                            <div class="v tabular" id="buffer-disk-val">{% if buffer_health['cache']['disk'] %}{{ (buffer_health['cache']['disk']['size_bytes'] / 1048576) | round(1) }} MiB{% else %}0 MiB{% endif %}</div>
+                            <div class="l">{% if buffer_health['cache']['disk'] %}Disk / {{ (buffer_health['cache']['disk']['budget_bytes'] / 1048576) | round(0) }} MiB{% else %}Disk off{% endif %}</div>
+                        </div>
+                        <div class="stat-box">
+                            <div class="v tabular">{{ buffer_health['speed_mbps'] }} Mbps</div>
+                            <div class="l">Speed ({{ buffer_health['speed_samples'] }})</div>
+                        </div>
+                        <div class="stat-box">
+                            <div class="v tabular">{% if buffer_health['rss_mb'] %}{{ buffer_health['rss_mb'] }} MiB{% else %}—{% endif %}</div>
+                            <div class="l">RSS · {{ buffer_health['metrics']['floods_seen'] }} floods</div>
+                        </div>
+                    </div>
+                    <p class="hint" id="buffer-live-meta" style="margin-top:.45rem">
+                        Chunks: {{ buffer_health['metrics']['chunks_fetched'] }} ok · {{ buffer_health['metrics']['chunks_failed'] }} fail ·
+                        Cache hits: {{ buffer_health['cache']['hits'] }}/{% if buffer_health['cache']['disk'] %}{{ buffer_health['cache']['disk']['hits'] }} disk{% endif %} ·
+                        Shed: {{ buffer_health['metrics']['workers_shed'] }} · Trims: {{ buffer_health['metrics'].get('ram_trims', 0) }}
+                        {% if buffer_health['cooling_clients'] %} · Cooling: {{ buffer_health['cooling_clients'] }}{% endif %}
+                    </p>
+                </div>
+                {% endif %}
+
+                <div style="margin-top:.75rem">
+                    <button type="button" class="sess-btn" id="clear-buffer-cache-btn" onclick="clearBufferCache()">
+                        <i class="fa-solid fa-broom"></i> Clear Cache
                     </button>
                 </div>
-                <p style="font-size:0.75rem;color:var(--text-sec);margin-top:0.3rem">
-                    {% if settings.admin_password_set is defined and settings.admin_password_set %}
-                        <i class="fa-solid fa-circle-check" style="color:var(--ok)"></i> Password is set
-                    {% endif %}
-                </p>
             </div>
         </div>
+    </details>
 
-        <div style="margin-top:1rem">
-            <label class="s-label" for="session_secret">Session Secret</label>
-            <div style="position:relative">
-                <input type="password" id="session_secret" class="s-input"
-                    placeholder="Leave blank to keep current secret"
-                    style="padding-right:2.5rem" autocomplete="new-password">
-                <button type="button" onclick="generateSessionSecret()" title="Generate a random secret"
-                    style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);
-                           background:none;border:none;color:var(--text-sec);cursor:pointer">
-                    <i class="fa-solid fa-dice"></i>
-                </button>
+    <!-- ── Pre-Warm ────────────────────────────────────────────────────── -->
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-fire"></i><span>Pre-Warm</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.prewarm_enabled else '' }}">{{ 'ON · ' ~ (settings.prewarm_head_mb if settings.prewarm_head_mb is not none else 24) ~ '/' ~ (settings.prewarm_tail_mb if settings.prewarm_tail_mb is not none else 8) ~ ' MB' if settings.prewarm_enabled else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Reply <code>/prewarm</code> to any file in bot DM to cache head &amp; tail chunks before watching. Yields automatically if a real stream starts.</div>
+            <label class="toggle-wrap" style="margin-bottom:.85rem">
+                <input type="checkbox" class="toggle-input" id="prewarm_enabled" {% if settings.prewarm_enabled %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Enable /prewarm command</strong></span>
+            </label>
+            <div class="s-grid">
+                <div>
+                    <label class="s-label" for="prewarm_head_mb">Head chunks (MB)</label>
+                    <input type="number" id="prewarm_head_mb" class="s-input" min="1" max="256"
+                        value="{{ settings.prewarm_head_mb if settings.prewarm_head_mb is not none else 24 }}">
+                </div>
+                <div>
+                    <label class="s-label" for="prewarm_tail_mb">Tail chunks (MB)</label>
+                    <input type="number" id="prewarm_tail_mb" class="s-input" min="0" max="128"
+                        value="{{ settings.prewarm_tail_mb if settings.prewarm_tail_mb is not none else 8 }}">
+                </div>
             </div>
-            <p style="font-size:0.75rem;color:var(--text-sec);margin-top:0.3rem">
-                Signs admin login sessions. Changing it logs out all admins after the next restart.
-                {% if settings.session_secret_set is defined and settings.session_secret_set %}
-                    <i class="fa-solid fa-circle-check" style="color:var(--ok)"></i> Secret is set
-                {% endif %}
-            </p>
+            {% if prewarm_health %}
+            <div class="stat-grid" style="margin-top:.75rem">
+                <div class="stat-box"><div class="v tabular">{{ prewarm_health['warmed_today'] }}</div><div class="l">Today</div></div>
+                <div class="stat-box"><div class="v tabular">{{ prewarm_health['used_mb_today'] }} MiB</div><div class="l">Cached</div></div>
+                <div class="stat-box"><div class="v tabular">{{ prewarm_health['queued'] }}</div><div class="l">{% if prewarm_health['active'] %}Active{% else %}Queued{% endif %}</div></div>
+            </div>
+            {% endif %}
         </div>
+    </details>
 
-        <hr class="divider">
-
-        <!-- Auth Channels -->
-        <label class="s-label">AUTH_CHANNELS
-            <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                — users must be a member of at least one. Tick <strong>Anime</strong> on a
-                channel to index its files with Kitsu → TVDB → TMDB → Cinemeta priority.</span>
-        </label>
-        {% set anime_norm = settings.anime_channels | map('string') | map('replace', '-100', '') | list %}
-        {% set titles = settings.channel_titles or {} %}
-        <div class="multi-list-items" id="auth_channels_items">
-            {% for ch in settings.auth_channels %}
-            {% set is_anime = (ch | string | replace('-100', '')) in anime_norm %}
-            {% set t = titles.get(ch|string, ch|string) %}
-            <div class="multi-item auth-item">
-                <span class="channel-chip" data-list="auth_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
-                <label class="anime-check {% if is_anime %}is-anime{% endif %}" title="Mark as anime channel — uses Kitsu → TVDB → TMDB → Cinemeta">
-                    <input type="checkbox" class="anime-toggle" {% if is_anime %}checked{% endif %} onchange="syncAnimeChip(this)">
-                    <span>Anime</span>
+    <!-- ── Library ─────────────────────────────────────────────────────── -->
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-book-open"></i><span>Library</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.library_enabled else '' }}">{{ 'ON · ' ~ (settings.library_channels|length) ~ ' ch' if settings.library_enabled else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Caption-fixer bridge for your Media Manager bot. Only channels listed below can be written to.</div>
+            <div class="s-grid" style="align-items:end">
+                <label class="toggle-wrap" style="padding:.4rem 0">
+                    <input type="checkbox" class="toggle-input" id="library_enabled" {% if settings.library_enabled %}checked{% endif %}>
+                    <span class="toggle-track"></span>
+                    <span class="toggle-label"><strong>Enable Library bridge</strong></span>
                 </label>
-                <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
+                <div>
+                    <label class="s-label" for="library_bridge_secret">Bridge secret</label>
+                    <input type="password" id="library_bridge_secret" class="s-input" autocomplete="new-password"
+                        placeholder="{% if settings.library_bridge_secret_set is defined and settings.library_bridge_secret_set %}•••••••• (leave blank to keep){% else %}Bridge secret{% endif %}">
+                </div>
             </div>
-            {% endfor %}
-        </div>
-        <div class="add-row">
-            <input type="text" id="auth_channels_new" class="s-input"
-                placeholder="-100xxxxxxxxxx (channels only)"
-                onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('auth_channels')}">
-            <button class="add-btn" onclick="addItem('auth_channels')">+ Add Channel</button>
-        </div>
-    </div>
-
-    <!-- ── Media & Content ─────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-film"></i> Media &amp; Content</h2>
-        <div class="grid-2">
-            <div>
-                <label class="s-label" for="tmdb_api">TMDB API Key</label>
-                <input type="text" id="tmdb_api" class="s-input"
-                    value="{{ settings.tmdb_api }}" autocomplete="off"
-                    placeholder="Your TMDB v3 API key" spellcheck="false">
+            <label class="s-label" style="margin-top:.85rem">Library channels</label>
+            <div class="multi-list-items" id="library_channels_items">
+                {% for ch in settings.library_channels %}
+                {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
+                <div class="multi-item">
+                    <span class="channel-chip" data-list="library_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
+                    <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                {% endfor %}
             </div>
-            <div>
-                <label class="s-label" for="tvdb_api">TVDB API Key</label>
-                <input type="text" id="tvdb_api" class="s-input"
-                    value="{{ settings.tvdb_api }}" autocomplete="off"
-                    placeholder="TheTVDB v4 API key (series priority)" spellcheck="false">
-            </div>
-            <div>
-                <label class="s-label" for="base_url">Base URL</label>
-                <input type="url" id="base_url" class="s-input"
-                    value="{{ settings.base_url }}"
-                    placeholder="https://your-domain.com">
+            <div class="add-row">
+                <input type="text" id="library_channels_new" class="s-input" placeholder="-100xxxxxxxxxx"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('library_channels')}">
+                <button class="add-btn" onclick="addItem('library_channels')">+ Add</button>
             </div>
         </div>
-        <hr class="divider">
-        <div class="grid-2">
-            <div>
-                <label class="s-label" for="upstream_repo">Upstream Repo</label>
-                <input type="text" id="upstream_repo" class="s-input"
-                    value="{{ settings.upstream_repo }}"
-                    placeholder="https://github.com/user/repo">
-            </div>
-            <div>
-                <label class="s-label" for="upstream_branch">Upstream Branch</label>
-                <input type="text" id="upstream_branch" class="s-input"
-                    value="{{ settings.upstream_branch }}"
-                    placeholder="master">
-            </div>
-        </div>
-    </div>
-
-    <!-- ── Poster Provider ─────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-image"></i> Poster Provider</h2>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Replace catalog posters with textless artwork. Only one provider can be active at a time.
-        </p>
-
-        <label class="toggle-wrap" style="margin-bottom:0.75rem">
-            <input type="checkbox" class="toggle-input" id="better_poster_enabled"
-                {% if settings.better_poster_enabled %}checked{% endif %}
-                onchange="togglePosterProvider('better')">
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>BetterPoster</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Uses btttr.cc. Leave the URL empty for the default variant.
-                </span>
-            </span>
-        </label>
-        <div id="better-poster-wrap" style="margin-bottom:1.25rem;{% if not settings.better_poster_enabled %}display:none{% endif %}">
-            <label class="s-label" for="better_poster">BetterPoster URL <span style="font-weight:400;text-transform:none">(optional)</span></label>
-            <input type="text" id="better_poster" class="s-input"
-                value="{{ settings.better_poster }}" autocomplete="off" spellcheck="false"
-                placeholder="https://btttr.cc/poster/imdb/poster-default/{imdb_id}.jpg">
-        </div>
-
-        <label class="toggle-wrap" style="margin-bottom:0.75rem">
-            <input type="checkbox" class="toggle-input" id="rpdb_enabled"
-                {% if settings.rpdb_enabled %}checked{% endif %}
-                onchange="togglePosterProvider('rpdb')">
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>RPDB</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Uses ratingposterdb.com. Leave the API key empty to use the free tier.
-                </span>
-            </span>
-        </label>
-        <div id="rpdb-wrap" style="margin-bottom:1.25rem;{% if not settings.rpdb_enabled %}display:none{% endif %}">
-            <label class="s-label" for="rpdb_api_key">RPDB API Key <span style="font-weight:400;text-transform:none">(optional)</span></label>
-            <input type="text" id="rpdb_api_key" class="s-input"
-                value="{{ settings.rpdb_api_key }}" autocomplete="off" spellcheck="false"
-                placeholder="Leave empty for free tier (t0-free-rpdb)">
-        </div>
-
-        <label class="toggle-wrap" style="margin-bottom:0.75rem">
-            <input type="checkbox" class="toggle-input" id="spatial_poster_enabled"
-                {% if settings.spatial_poster_enabled %}checked{% endif %}
-                onchange="togglePosterProvider('spatial')">
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>SpatialPosters</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Your SpatialPosters instance. Paste its Stremio poster URL pattern.
-                </span>
-            </span>
-        </label>
-        <div id="spatial-poster-wrap" style="margin-bottom:1.25rem;{% if not settings.spatial_poster_enabled %}display:none{% endif %}">
-            <label class="s-label" for="spatial_poster">SpatialPosters URL</label>
-            <input type="text" id="spatial_poster" class="s-input"
-                value="{{ settings.spatial_poster }}" autocomplete="off" spellcheck="false"
-                placeholder="https://your-instance/api/poster/{type}/{imdb_id}?config=...">
-        </div>
-
-        <label class="toggle-wrap" style="margin-bottom:0.75rem">
-            <input type="checkbox" class="toggle-input" id="fanart_enabled"
-                {% if settings.fanart_enabled %}checked{% endif %}
-                onchange="togglePosterProvider('fanart')">
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Fanart.tv</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Poster, logo and backdrop from fanart.tv. An API key is required.
-                </span>
-            </span>
-        </label>
-        <div id="fanart-wrap" style="{% if not settings.fanart_enabled %}display:none{% endif %}">
-            <label class="s-label" for="fanart_api_key">Fanart.tv API Key</label>
-            <input type="text" id="fanart_api_key" class="s-input"
-                value="{{ settings.fanart_api_key }}" autocomplete="off" spellcheck="false"
-                placeholder="Your fanart.tv project API key">
-            <label class="toggle-wrap" style="margin-top:0.85rem">
-                <input type="checkbox" class="toggle-input" id="fanart_low_res_poster"
-                    {% if settings.fanart_low_res_poster %}checked{% endif %}>
-                <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>Faster artwork</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Low-resolution posters and logos plus medium-resolution backdrops for quicker loading, ideal for phones.
-                    </span>
-                </span>
-            </label>
-            <label class="toggle-wrap" style="margin-top:0.85rem">
-                <input type="checkbox" class="toggle-input" id="fanart_shuffle"
-                    {% if settings.fanart_shuffle %}checked{% endif %}
-                    onchange="toggleFanartShuffle()">
-                <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>Shuffle artwork</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Pick a random English artwork instead of the most liked one. Missing types fall back to the stored artwork.
-                    </span>
-                </span>
-            </label>
-            <div id="fanart-shuffle-wrap" style="margin-top:0.85rem;{% if not settings.fanart_shuffle %}display:none{% endif %}">
-                <label class="s-label" for="fanart_shuffle_interval">Shuffle interval (minutes)</label>
-                <input type="number" id="fanart_shuffle_interval" class="s-input" min="0" step="1"
-                    value="{{ settings.fanart_shuffle_interval }}"
-                    placeholder="5">
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block;margin-top:0.35rem">
-                    How often the artwork changes. Use 0 for a fresh random pick on every load.
-                </span>
-            </div>
-        </div>
-    </div>
-
-    <!-- ── Stream Formatter ────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-wand-magic-sparkles"></i> Stream Formatter</h2>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            How each stream's name and description look in Stremio. Uses the AIOStreams template syntax, so
-            Prism, Tamtaro and any other community formatter can be pasted into Custom as-is.
-            Empty fields are removed automatically.
-        </p>
-        <label class="s-label" for="stream_formatter">Formatter</label>
-        <select id="stream_formatter" class="s-input" onchange="toggleFormatter()">
-            {% set fmt = settings.stream_formatter or 'default' %}
-            <option value="default" {% if fmt == 'default' %}selected{% endif %}>Default (built-in)</option>
-            <option value="prism" {% if fmt == 'prism' %}selected{% endif %}>Prism</option>
-            <option value="tamtaro" {% if fmt == 'tamtaro' %}selected{% endif %}>Tamtaro</option>
-            <option value="gdrive" {% if fmt == 'gdrive' %}selected{% endif %}>GDrive</option>
-            <option value="lightgdrive" {% if fmt == 'lightgdrive' %}selected{% endif %}>Light GDrive</option>
-            <option value="minimalisticgdrive" {% if fmt == 'minimalisticgdrive' %}selected{% endif %}>Minimalistic GDrive</option>
-            <option value="torrentio" {% if fmt == 'torrentio' %}selected{% endif %}>Torrentio</option>
-            <option value="torbox" {% if fmt == 'torbox' %}selected{% endif %}>TorBox</option>
-            <option value="custom" {% if fmt == 'custom' %}selected{% endif %}>Custom</option>
-        </select>
-
-        <div id="formatter-custom-wrap" style="margin-top:1rem;{% if fmt != 'custom' %}display:none{% endif %}">
-            <div class="flex items-center justify-between gap-2" style="margin-bottom:0.4rem">
-                <label class="s-label" for="formatter_name" style="margin:0">Name template</label>
-                <select id="formatter_copy" class="s-input" style="width:auto;padding:0.3rem 0.6rem;font-size:0.78rem" onchange="copyPreset(this)">
-                    <option value="">Start from preset…</option>
-                    {% for key in formatter_presets %}<option value="{{ key }}">{{ key }}</option>{% endfor %}
-                </select>
-            </div>
-            <textarea id="formatter_name" class="s-input" rows="3" spellcheck="false"
-                style="font-family:monospace;font-size:0.78rem" oninput="schedulePreview()">{{ settings.formatter_name }}</textarea>
-            <label class="s-label" for="formatter_description" style="margin-top:0.85rem">Description template</label>
-            <textarea id="formatter_description" class="s-input" rows="8" spellcheck="false"
-                style="font-family:monospace;font-size:0.78rem" oninput="schedulePreview()">{{ settings.formatter_description }}</textarea>
-            <p style="font-size:0.75rem;color:var(--text-sec);margin-top:0.4rem">
-                Fields: <code>{stream.resolution}</code> <code>{stream.quality}</code> <code>{stream.encode}</code>
-                <code>{stream.visualTags}</code> <code>{stream.audioTags}</code> <code>{stream.audioChannels}</code>
-                <code>{stream.languages}</code> <code>{stream.languageEmojis}</code> <code>{stream.size}</code>
-                <code>{stream.releaseGroup}</code> <code>{stream.seasonEpisode}</code> <code>{stream.indexer}</code>
-                <code>{addon.name}</code> … Wrap optional parts in <code>{?…?}</code> or <code>::exists["…"||""]</code>.
-            </p>
-        </div>
-
-        <div id="formatter-preview-wrap" style="margin-top:1rem;{% if fmt == 'default' %}display:none{% endif %}">
-            <label class="s-label" for="formatter_sample">Preview filename</label>
-            <input type="text" id="formatter_sample" class="s-input" spellcheck="false" oninput="schedulePreview()"
-                value="Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.Atmos.7.1.ITA.ENG-GROUP.mkv">
-            <div style="display:flex;gap:0.9rem;margin-top:0.75rem;padding:0.9rem;border-radius:0.8rem;border:1px solid var(--border);background:#0f0f14;color:#e5e5e5;font-size:0.8rem">
-                <div id="formatter-preview-name" style="white-space:pre-wrap;font-weight: 600;min-width:6.5rem;max-width:40%"></div>
-                <div id="formatter-preview-desc" style="white-space:pre-wrap;min-width:0;overflow-wrap:anywhere"></div>
-            </div>
-        </div>
-    </div>
-
-    <!-- ── Manual Add Channels ─────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-hand-pointer"></i> Manual Add Channels</h2>
-        <label class="s-label">MANUAL_CHANNELS
-            <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                — files sent here are <strong>not</strong> auto-indexed with TMDb/IMDb.
-                Add them by hand from Media Management by pasting a message link.
-                Listing a channel here also cleans up its streams when a file is deleted.</span>
-        </label>
-        <div class="multi-list-items" id="manual_channels_items">
-            {% for ch in settings.manual_channels %}
-            {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
-            <div class="multi-item">
-                <span class="channel-chip" data-list="manual_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
-                <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
-            </div>
-            {% endfor %}
-        </div>
-        <div class="add-row">
-            <input type="text" id="manual_channels_new" class="s-input"
-                placeholder="-100xxxxxxxxxx (channels only)"
-                onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('manual_channels')}">
-            <button class="add-btn" onclick="addItem('manual_channels')">+ Add Channel</button>
-        </div>
-    </div>
+    </details>
 
     <!-- ── Subscription ────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-credit-card"></i> Subscription</h2>
-        <label class="toggle-wrap" style="margin-bottom:1.25rem">
-            <input type="checkbox" class="toggle-input" id="subscription"
-                {% if settings.subscription %}checked{% endif %}
-                onchange="toggleSubFields()">
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Enable Subscription System</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Restrict Stremio access to subscribed members
-                </span>
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-credit-card"></i><span>Subscription</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill {{ 'on' if settings.subscription else '' }}">{{ 'ON' if settings.subscription else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
             </span>
-        </label>
-
-        <div id="sub-fields" style="{% if not settings.subscription %}display:none{% endif %}">
-            <div style="margin-bottom:1rem">
-                <label class="s-label" for="subscription_group_id">Subscription Group ID</label>
-                <input type="number" id="subscription_group_id" class="s-input"
-                    value="{{ settings.subscription_group_id }}"
-                    placeholder="-100xxxxxxxx">
-                <span style="color:var(--text-sec);font-size:0.78rem;display:block;margin-top:0.4rem">
-                    Users are pointed back to your bot automatically for renewals and joining.
-                </span>
+        </summary>
+        <div class="fold-body">
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="subscription" {% if settings.subscription %}checked{% endif %} onchange="toggleSubFields()">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Enable Subscription System</strong><span class="toggle-sub">Restrict Stremio access to subscribers</span></span>
+            </label>
+            <div id="sub-fields" style="margin-top:.85rem;{% if not settings.subscription %}display:none{% endif %}">
+                <div style="margin-bottom:.75rem">
+                    <label class="s-label" for="subscription_group_id">Subscription Group ID</label>
+                    <input type="number" id="subscription_group_id" class="s-input" value="{{ settings.subscription_group_id }}" placeholder="-100xxxxxxxx">
+                </div>
+                <div style="margin-bottom:.75rem">
+                    <label class="s-label" for="payment_instructions">Payment Instructions</label>
+                    <textarea id="payment_instructions" class="s-input" rows="3" placeholder="UPI / PayPal / payment note">{{ settings.payment_instructions }}</textarea>
+                </div>
+                <div>
+                    <label class="s-label" for="payment_qr_url">Payment QR URL</label>
+                    <input type="url" id="payment_qr_url" class="s-input" value="{{ settings.payment_qr_url }}" placeholder="https://.../upi-qr.png">
+                </div>
             </div>
-
-            <!-- Payment method -->
-            <div style="margin-bottom:1rem">
-                <label class="s-label" for="payment_instructions">Payment Instructions
-                    <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                        — shown to users when they pick a plan (UPI ID, bank details, etc.)</span>
-                </label>
-                <textarea id="payment_instructions" class="s-input" rows="4"
-                    placeholder="e.g. UPI: yourname@okhdfcbank&#10;Or PayPal: you@example.com&#10;After paying, send the screenshot here.">{{ settings.payment_instructions }}</textarea>
-            </div>
-            <div style="margin-bottom:1rem">
-                <label class="s-label" for="payment_qr_url">Payment QR Image URL
-                    <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                        — optional; if set, the bot sends this QR image with the plan</span>
-                </label>
-                <input type="url" id="payment_qr_url" class="s-input"
-                    value="{{ settings.payment_qr_url }}"
-                    placeholder="https://.../upi-qr.png">
-            </div>
-
         </div>
-    </div>
-
-
-
+    </details>
 
 <!-- ── Telegram User Session ──────────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-user-lock"></i> Telegram User Session</h2>
-    <p class="bk-desc">
-        Log in with your phone number to generate the User Session automatically — no manual
-        session string needed. It's encrypted and stored securely, and powers Global Search.
-    </p>
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-user-lock"></i><span>Telegram User Session</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill {{ 'on' if userbot_configured else '' }}">{{ 'Connected' if userbot_configured else 'Off' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div id="sess-loading" class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking session…</div>
 
-    <div id="sess-loading" style="color:var(--text-sec);font-size:0.85rem">
-        <i class="fa-solid fa-spinner fa-spin"></i> Checking session…
-    </div>
-
-    <!-- Connected view -->
-    <div id="sess-connected" style="display:none">
-        <div class="sess-profile">
-            <div class="sess-avatar"><i class="fa-solid fa-user-astronaut"></i></div>
-            <div style="min-width:0;flex:1">
-                <div class="flex items-center gap-2 flex-wrap">
-                    <span id="sess-name" style="font-weight: 600"></span>
-                    <span id="sess-live" class="sess-pill"></span>
+            <div id="sess-connected" style="display:none">
+                <div class="sess-profile">
+                    <div class="sess-avatar"><i class="fa-solid fa-user-astronaut"></i></div>
+                    <div style="min-width:0;flex:1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span id="sess-name" style="font-weight:600"></span>
+                            <span id="sess-live" class="sess-pill"></span>
+                        </div>
+                        <div id="sess-username" class="hint"></div>
+                    </div>
                 </div>
-                <div id="sess-username" style="color:var(--text-sec);font-size:0.82rem"></div>
+                <div class="sess-grid">
+                    <div><span class="sess-k">Phone</span><span id="sess-phone" class="sess-v">—</span></div>
+                    <div><span class="sess-k">Telegram ID</span><span id="sess-id" class="sess-v">—</span></div>
+                </div>
+                <div class="flex flex-wrap gap-2 mt-3">
+                    <button type="button" class="sess-btn" onclick="sessAction('reconnect')"><i class="fa-solid fa-rotate"></i> Reconnect</button>
+                    <button type="button" class="sess-btn warn" onclick="sessAction('disconnect')"><i class="fa-solid fa-plug-circle-xmark"></i> Disconnect</button>
+                    <button type="button" class="sess-btn danger" onclick="sessRemove()"><i class="fa-solid fa-trash"></i> Remove</button>
+                </div>
             </div>
-        </div>
-        <div class="sess-grid">
-            <div><span class="sess-k">Phone</span><span id="sess-phone" class="sess-v">—</span></div>
-            <div><span class="sess-k">Telegram ID</span><span id="sess-id" class="sess-v">—</span></div>
-        </div>
-        <div class="flex flex-wrap gap-2 mt-4">
-            <button type="button" class="sess-btn" onclick="sessAction('reconnect')"><i class="fa-solid fa-rotate"></i> Reconnect</button>
-            <button type="button" class="sess-btn warn" onclick="sessAction('disconnect')"><i class="fa-solid fa-plug-circle-xmark"></i> Disconnect</button>
-            <button type="button" class="sess-btn danger" onclick="sessRemove()"><i class="fa-solid fa-trash"></i> Remove</button>
-        </div>
-    </div>
 
-    <!-- Login flow -->
-    <div id="sess-login" style="display:none">
-        <div id="sess-step-phone">
-            <label class="s-label">Phone number (with country code)</label>
-            <div class="flex flex-col sm:flex-row gap-2">
-                <input id="sess-phone-input" class="s-input" placeholder="+12025550123" style="flex:1">
-                <button type="button" class="sess-btn primary" onclick="sessSendCode()"><i class="fa-solid fa-paper-plane"></i> Send code</button>
+            <div id="sess-login" style="display:none">
+                <div id="sess-step-phone">
+                    <label class="s-label">Phone number</label>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input id="sess-phone-input" class="s-input" placeholder="+91xxxxxxxxxx" style="flex:1">
+                        <button type="button" class="sess-btn primary" onclick="sessSendCode()"><i class="fa-solid fa-paper-plane"></i> Send code</button>
+                    </div>
+                </div>
+                <div id="sess-step-code" style="display:none;margin-top:.75rem">
+                    <label class="s-label">Login code</label>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input id="sess-code-input" class="s-input" inputmode="numeric" placeholder="1 2 3 4 5" style="flex:1">
+                        <button type="button" class="sess-btn primary" onclick="sessVerifyCode()"><i class="fa-solid fa-check"></i> Verify</button>
+                    </div>
+                </div>
+                <div id="sess-step-pass" style="display:none;margin-top:.75rem">
+                    <label class="s-label">2FA Password</label>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input id="sess-pass-input" type="password" class="s-input" placeholder="2FA password" style="flex:1">
+                        <button type="button" class="sess-btn primary" onclick="sessVerifyPassword()"><i class="fa-solid fa-lock-open"></i> Confirm</button>
+                    </div>
+                </div>
+                <p id="sess-msg" style="font-size:.8rem;margin-top:.6rem;display:none"></p>
             </div>
-        </div>
-        <div id="sess-step-code" style="display:none;margin-top:0.85rem">
-            <label class="s-label">Login code (sent on Telegram)</label>
-            <div class="flex flex-col sm:flex-row gap-2">
-                <input id="sess-code-input" class="s-input" inputmode="numeric" placeholder="1 2 3 4 5" style="flex:1">
-                <button type="button" class="sess-btn primary" onclick="sessVerifyCode()"><i class="fa-solid fa-check"></i> Verify</button>
-            </div>
-        </div>
-        <div id="sess-step-pass" style="display:none;margin-top:0.85rem">
-            <label class="s-label">Two-step verification password</label>
-            <div class="flex flex-col sm:flex-row gap-2">
-                <input id="sess-pass-input" type="password" class="s-input" placeholder="Your 2FA password" style="flex:1">
-                <button type="button" class="sess-btn primary" onclick="sessVerifyPassword()"><i class="fa-solid fa-lock-open"></i> Confirm</button>
-            </div>
-        </div>
-        <p id="sess-msg" style="font-size:0.8rem;margin-top:0.7rem;display:none"></p>
-    </div>
 
-    {% if userbot_configured %}
-    <hr class="divider">
-    <label class="toggle-wrap">
-        <input type="checkbox" class="toggle-input" id="default_streaming"
-            {% if settings.default_streaming == 'userbot' %}checked{% endif %}>
-        <span class="toggle-track"></span>
-        <span class="toggle-label">
-            <strong>Default Streaming: Userbot</strong>
-            <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                Off streams library files by Bots (default). On streams them by the Userbot, falling back to Bots on error.
-                Global Search files always use the Userbot.
-            </span>
-        </span>
-    </label>
-    {% endif %}
-</div>
-
-<div class="settings-card">
-    <h2><i class="fa-solid fa-gauge-high"></i> Streaming Buffer</h2>
-    <label class="toggle-wrap">
-        <input type="checkbox" class="toggle-input" id="buffer_enabled"
-            {% if settings.buffer_enabled %}checked{% endif %} onchange="toggleBufferFields()">
-        <span class="toggle-track"></span>
-        <span class="toggle-label">
-            <strong>Enable streaming buffer</strong>
-            <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                Adaptive prefetch, multi-client scheduling, flood shielding and a chunk cache for
-                Stremio playback and /dl links. Off = upstream streaming behaviour, unchanged.
-            </span>
-        </span>
-    </label>
-    <div id="buffer-fields" style="{% if not settings.buffer_enabled %}display:none{% endif %}">
-        <div class="sess-grid">
-            <div>
-                <label class="s-label" for="buffer_profile">Profile</label>
-                <select id="buffer_profile" class="s-input" onchange="applyBufferProfile()">
-                    <option value="conservative" {% if settings.buffer_profile == 'conservative' %}selected{% endif %}>Conservative — lowest memory, fewest workers</option>
-                    <option value="balanced" {% if settings.buffer_profile == 'balanced' %}selected{% endif %}>Balanced — recommended</option>
-                    <option value="aggressive" {% if settings.buffer_profile == 'aggressive' %}selected{% endif %}>Aggressive — fastest links, more RAM</option>
-                    <option value="custom" {% if settings.buffer_profile == 'custom' %}selected{% endif %}>Custom — set the values below</option>
-                </select>
-            </div>
-            <div>
-                <label class="s-label" for="buffer_adaptive">Adaptive window</label>
-                <label class="toggle-wrap">
-                    <input type="checkbox" class="toggle-input" id="buffer_adaptive"
-                        {% if settings.buffer_adaptive %}checked{% endif %}>
-                    <span class="toggle-track"></span>
-                    <span class="toggle-label">Grow/shrink concurrency live from measured speed and FloodWaits</span>
-                </label>
-            </div>
-            <div>
-                <label class="s-label" for="buffer_readahead_mb">Read-ahead (MiB)</label>
-                <input type="number" id="buffer_readahead_mb" class="s-input" min="2" max="256" step="1"
-                    value="{{ settings.buffer_readahead_mb }}" oninput="updateBufferEstimate()">
-            </div>
-            <div>
-                <label class="s-label" for="buffer_workers">Workers</label>
-                <input type="number" id="buffer_workers" class="s-input" min="1" max="16" step="1"
-                    value="{{ settings.buffer_workers }}" oninput="updateBufferEstimate()">
-            </div>
-            <div>
-                <label class="s-label" for="buffer_cache_mb">Chunk cache (MiB)</label>
-                <input type="number" id="buffer_cache_mb" class="s-input" min="0" max="1024" step="1"
-                    value="{{ settings.buffer_cache_mb }}" oninput="updateBufferEstimate()">
-            </div>
-            <div>
-                <label class="s-label" for="buffer_stall_timeout">Stall timeout (s)</label>
-                <input type="number" id="buffer_stall_timeout" class="s-input" min="15" max="600" step="1"
-                    value="{{ settings.buffer_stall_timeout }}" oninput="updateBufferEstimate()">
-            </div>
-            <div>
-                <label class="s-label" for="buffer_disk_cache_mb">Disk cache (MiB)</label>
-                <input type="number" id="buffer_disk_cache_mb" class="s-input" min="0" max="8192" step="1"
-                    value="{{ settings.buffer_disk_cache_mb }}">
-                <p style="font-size:0.75rem;color:var(--text-sec);margin-top:0.3rem">
-                    Chunks evicted from the memory cache spill to disk and survive restarts. 0 = off.
-                </p>
-            </div>
-            <div>
-                <label class="s-label" for="buffer_seek_burst">Seek burst</label>
-                <label class="toggle-wrap">
-                    <input type="checkbox" class="toggle-input" id="buffer_seek_burst"
-                        {% if settings.buffer_seek_burst %}checked{% endif %}>
-                    <span class="toggle-track"></span>
-                    <span class="toggle-label">Open at full window for seeks &amp; tail probes (mid-file starts)</span>
-                </label>
-            </div>
-            <div>
-                <label class="s-label" for="flood_alert_enabled">Flood alerts</label>
-                <label class="toggle-wrap">
-                    <input type="checkbox" class="toggle-input" id="flood_alert_enabled"
-                        {% if settings.flood_alert_enabled %}checked{% endif %}>
-                    <span class="toggle-track"></span>
-                    <span class="toggle-label">DM the owner when a bot hits a big FloodWait (≥10s, batched)</span>
-                </label>
-            </div>
-        </div>
-        <p id="buffer-estimate" style="font-size:0.8rem;color:var(--text-sec);margin-top:0.7rem"></p>
-        {% if buffer_health and buffer_health.policy %}
-        <p id="buffer-live-stats" style="font-size:0.8rem;color:var(--text-sec);margin-top:0.4rem">
-            Live: profile <strong>{{ buffer_health['policy']['profile'] }}</strong> ·
-            speed EWMA <strong>{{ buffer_health['speed_mbps'] }} Mbps</strong> ({{ buffer_health['speed_samples'] }} samples) ·
-            RAM cache <strong>{{ (buffer_health['cache']['size_bytes'] / 1048576) | round(1) }} / {{ (buffer_health['cache']['budget_bytes'] / 1048576) | round(0) }} MiB</strong>
-            ({{ buffer_health['cache']['hits'] }} hits / {{ buffer_health['cache']['misses'] }} misses)
-            {% if buffer_health['cache']['disk'] %}· disk <strong>{{ (buffer_health['cache']['disk']['size_bytes'] / 1048576) | round(1) }} / {{ (buffer_health['cache']['disk']['budget_bytes'] / 1048576) | round(0) }} MiB</strong>
-            ({{ buffer_health['cache']['disk']['entries'] }} chunks, {{ buffer_health['cache']['disk']['hits'] }} hits){% endif %}
-            {% if buffer_health['dc_speed_entries'] %}· DC speeds: {{ buffer_health['dc_speed_entries'] }} pairs{% endif %}
-            {% if buffer_health['rss_mb'] %}· process RSS <strong>{{ buffer_health['rss_mb'] }} MiB</strong>{% endif %}
-            {% if buffer_health['cooling_clients'] %}· cooling bots: {{ buffer_health['cooling_clients'] }}{% endif %} ·
-            chunks fetched {{ buffer_health['metrics']['chunks_fetched'] }}, failed {{ buffer_health['metrics']['chunks_failed'] }},
-            floods {{ buffer_health['metrics']['floods_seen'] }}, shed {{ buffer_health['metrics']['workers_shed'] }},
-            stalls {{ buffer_health['metrics']['stall_timeouts'] }}, RAM trims {{ buffer_health['metrics'].get('ram_trims', 0) }}
-        </p>
-        {% endif %}
-        <div style="margin-top:0.75rem">
-            <button type="button" class="sess-btn" id="clear-buffer-cache-btn" onclick="clearBufferCache()">
-                <i class="fa-solid fa-broom"></i> Clear Chunk Cache
-            </button>
-        </div>
-    </div>
-</div>
-
-<!-- ── Pre-Warm ───────────────────────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-fire"></i> Pre-Warm</h2>
-    <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-        <i class="fa-solid fa-circle-info"></i>
-        Reply <code>/prewarm</code> to any file in bot DM to fetch its head and tail chunks
-        into the streaming cache before you play (chunks only — no TMDB or background auto-warming).
-        Yields automatically whenever a real stream starts.
-    </p>
-    <div class="s-grid">
-        <div>
-            <label class="s-label" for="prewarm_enabled">Pre-Warm</label>
+            {% if userbot_configured %}
+            <hr class="divider">
             <label class="toggle-wrap">
-                <input type="checkbox" class="toggle-input" id="prewarm_enabled"
-                    {% if settings.prewarm_enabled %}checked{% endif %}>
+                <input type="checkbox" class="toggle-input" id="default_streaming" {% if settings.default_streaming == 'userbot' %}checked{% endif %}>
                 <span class="toggle-track"></span>
-                <span class="toggle-label">Enable manual /prewarm command</span>
+                <span class="toggle-label"><strong>Default Streaming: Userbot</strong><span class="toggle-sub">Off = Bots (default). On = Userbot with Bot fallback.</span></span>
             </label>
+            {% endif %}
         </div>
-        <div>
-            <label class="s-label" for="prewarm_head_mb">Head chunks (MB)</label>
-            <input type="number" id="prewarm_head_mb" class="s-input" min="1" max="256"
-                value="{{ settings.prewarm_head_mb if settings.prewarm_head_mb is not none else 24 }}">
-            <p class="s-help">Start of file to cache for instant playback start.</p>
-        </div>
-        <div>
-            <label class="s-label" for="prewarm_tail_mb">Tail chunks (MB)</label>
-            <input type="number" id="prewarm_tail_mb" class="s-input" min="0" max="128"
-                value="{{ settings.prewarm_tail_mb if settings.prewarm_tail_mb is not none else 8 }}">
-            <p class="s-help">End of file to cache for instant MX Player / Stremio seeking (0 = head only).</p>
-        </div>
-    </div>
-    {% if prewarm_health %}
-    <p style="font-size:0.78rem;color:var(--text-sec);margin-top:0.75rem">
-        Today: <strong>{{ prewarm_health['warmed_today'] }}</strong> files warmed ·
-        <strong>{{ prewarm_health['used_mb_today'] }} MiB</strong> cached ·
-        <strong>{{ prewarm_health['queued'] }}</strong> queued
-        {% if prewarm_health['active'] %} · active: <strong>{{ prewarm_health['active'] }}</strong>{% endif %}
-    </p>
-    {% endif %}
-</div>
+    </details>
 
-<!-- ── DL Channel (DM Link pool) ──────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-layer-group"></i> DL Channel — DM Link Pool</h2>
-    <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-        <i class="fa-solid fa-circle-info"></i>
-        Optional. Create a <strong>private</strong> channel, add all your bots as admins
-        (Tools → Bot Admin Manager does it in one click), and paste its ID here.
-        Files you DM to the bot are copied into this channel and streamed by the
-        whole bot pool — your Userbot session is then never used for DM links.
-        Leave empty to keep the current userbot-based DM links.<br>
-        Tip: forward any post from the channel to the bot in DM and it replies with the channel ID.
-    </p>
-    <label class="s-label" for="dl_channel_id">DL CHANNEL</label>
-    <div class="multi-item" style="margin-top:0.25rem">
-        {% set dl_t = (settings.channel_titles or {}).get(settings.dl_channel_id|string, settings.dl_channel_id) %}
-        <input type="text" id="dl_channel_id" class="s-input"
-            value="{{ dl_t if settings.dl_channel_id else '' }}"
-            data-id="{{ settings.dl_channel_id or '' }}"
-            {% if settings.dl_channel_id %}readonly{% endif %}
-            placeholder="-100xxxxxxxxxx (channels only)"
-            oninput="if(!this.readOnly){this.dataset.id='';}">
-        <button type="button" class="remove-btn" id="dl_channel_id_clear"
-            style="{% if not settings.dl_channel_id %}display:none{% endif %}"
-            onclick="clearSingleChannel('dl_channel_id')" title="Remove">
-            <i class="fa-solid fa-xmark"></i>
-        </button>
-    </div>
-    <label class="s-label" for="dl_expire_days" style="margin-top:1rem">POOLED FILE EXPIRY (DAYS)</label>
-    <input type="number" id="dl_expire_days" class="s-input" min="0" max="3650"
-        value="{{ settings.dl_expire_days if settings.dl_expire_days is not none else 0 }}">
-    <p class="s-help">Pooled files older than this are deleted from the channel by a daily sweep. 0 = keep forever. Pinned files (📌 via /dl pin) never expire.</p>
+    <!-- ── DL Channel (DM Link pool) ──────────────────────────────────── -->
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-layer-group"></i><span>DL Channel</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.dl_channel_id else '' }}">{{ 'Pool ON' if settings.dl_channel_id else 'Userbot' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>DM files copy here and stream via the bot pool (Userbot never streams). All bots must be admin on this channel. Forward a post to the bot for its ID; pin files with <code>/dl pin</code>.</div>
+            <div class="s-grid">
+                <div>
+                    <label class="s-label" for="dl_channel_id">Channel ID</label>
+                    <div class="multi-item">
+                        {% set dl_t = (settings.channel_titles or {}).get(settings.dl_channel_id|string, settings.dl_channel_id) %}
+                        <input type="text" id="dl_channel_id" class="s-input"
+                            value="{{ dl_t if settings.dl_channel_id else '' }}"
+                            data-id="{{ settings.dl_channel_id or '' }}"
+                            {% if settings.dl_channel_id %}readonly{% endif %}
+                            placeholder="-100xxxxxxxxxx"
+                            oninput="if(!this.readOnly){this.dataset.id='';}">
+                        <button type="button" class="remove-btn" id="dl_channel_id_clear"
+                            style="{% if not settings.dl_channel_id %}display:none{% endif %}"
+                            onclick="clearSingleChannel('dl_channel_id')" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                </div>
+                <div>
+                    <label class="s-label" for="dl_expire_days">Expiry (days, 0 = keep)</label>
+                    <input type="number" id="dl_expire_days" class="s-input" min="0" max="3650"
+                        value="{{ settings.dl_expire_days if settings.dl_expire_days is not none else 0 }}">
+                </div>
+            </div>
 
-    <label class="s-label" style="margin-top:1rem">AUTHORIZED USER IDS (DUAL ACCOUNTS &amp; APPROVERS)
-        <span style="font-weight:400;text-transform:none;letter-spacing:0">
-            — Telegram numeric user IDs allowed to use /dl, /prewarm, /start (owner-only mode) and approve subscriptions</span>
-    </label>
-    <div class="multi-list-items" id="approver_ids_items">
-        {% for uid in settings.approver_ids %}
-        <div class="multi-item">
-            <input type="number" class="s-input" value="{{ uid }}" data-list="approver_ids">
-            <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
+            <label class="s-label" style="margin-top:.9rem">Authorized User IDs</label>
+            <div class="multi-list-items" id="approver_ids_items">
+                {% for uid in settings.approver_ids %}
+                <div class="multi-item">
+                    <input type="number" class="s-input" value="{{ uid }}" data-list="approver_ids">
+                    <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="add-row">
+                <input type="number" id="approver_ids_new" class="s-input" placeholder="Numeric user ID"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('approver_ids')}">
+                <button class="add-btn" onclick="addItem('approver_ids')">+ Add</button>
+            </div>
         </div>
-        {% endfor %}
-    </div>
-    <div class="add-row">
-        <input type="number" id="approver_ids_new" class="s-input"
-            placeholder="Telegram user ID (numeric)"
-            onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('approver_ids')}">
-        <button class="add-btn" onclick="addItem('approver_ids')">+ Add User ID</button>
-    </div>
-</div>
+    </details>
 
-<!-- ── Library ────────────────────────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-book-open"></i> Library</h2>
-    <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-        <i class="fa-solid fa-circle-info"></i>
-        The Library plugin fixes captions on posts in the channels below, driven by the
-        Media Manager bot. When this is off, the plugin's bridge refuses library calls
-        and its queue does not run.
-    </p>
-    <div class="s-grid">
-        <div>
-            <label class="s-label" for="library_enabled">Library</label>
-            <label class="toggle-wrap">
-                <input type="checkbox" class="toggle-input" id="library_enabled"
-                    {% if settings.library_enabled %}checked{% endif %}>
-                <span class="toggle-track"></span>
-                <span class="toggle-label">Enable the Library plugin</span>
-            </label>
-        </div>
-        <div>
-            <label class="s-label" for="library_bridge_secret">Bot token (bridge secret)</label>
-            <input type="password" id="library_bridge_secret" class="s-input" autocomplete="new-password"
-                placeholder="{% if settings.library_bridge_secret_set is defined and settings.library_bridge_secret_set %}•••••••• (unchanged — leave blank to keep){% else %}Leave blank to keep the current one{% endif %}">
-            <p class="s-help">Shared secret the Media Manager bot presents to the Library bridge. Leave blank to keep the current one; it is never shown here.</p>
-        </div>
-    </div>
-    <label class="s-label" style="margin-top:1rem">LIBRARY CHANNELS</label>
-    <div class="multi-list-items" id="library_channels_items">
-        {% for ch in settings.library_channels %}
-        {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
-        <div class="multi-item">
-            <span class="channel-chip" data-list="library_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
-            <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-        </div>
-        {% endfor %}
-    </div>
-    <div class="add-row">
-        <input type="text" id="library_channels_new" class="s-input"
-            placeholder="-100xxxxxxxxxx (channels only)"
-            onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('library_channels')}">
-        <button class="add-btn" onclick="addItem('library_channels')">+ Add Channel</button>
-    </div>
-</div>
+    <p class="label-caps px-1 pt-2">Channels &amp; Bots</p>
 
-<style>
-.sess-profile { display:flex; align-items:center; gap:0.9rem; padding:1rem; border-radius:0.9rem; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 90%,var(--bg)); }
-.sess-avatar { width:3rem; height:3rem; border-radius:9999px; display:flex; align-items:center; justify-content:center; font-size:1.2rem; background:color-mix(in srgb,var(--primary) 18%,transparent); color:var(--primary); flex-shrink:0; }
-.sess-grid { display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-top:0.85rem; }
-@media (max-width:520px){ .sess-grid { grid-template-columns:1fr; } }
-.sess-grid > div { padding:0.7rem 0.9rem; border-radius:0.8rem; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 92%,var(--bg)); }
-.sess-k { display:block; font-size:0.68rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--text-sec); font-weight: 600; }
-.sess-v { display:block; font-weight: 600; margin-top:0.2rem; word-break:break-all; }
-.sess-pill { font-size:0.62rem; font-weight: 600; text-transform:uppercase; letter-spacing:0.05em; padding:0.15rem 0.55rem; border-radius:9999px; }
-.sess-pill.on { background:color-mix(in srgb, var(--ok) 13%, transparent); color:var(--ok); }
-.sess-pill.off { background:color-mix(in srgb, var(--warn) 13%, transparent); color:var(--warn); }
-.sess-btn { display:inline-flex; align-items:center; gap:0.5rem; padding:0.6rem 1.1rem; border-radius:9999px; font-weight: 600; font-size:0.82rem; cursor:pointer; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 92%,var(--bg)); color:var(--text); transition:all .15s; }
-.sess-btn:hover { border-color:var(--primary); }
-.sess-btn.primary { background:var(--primary); color:#fff; border-color:transparent; }
-.sess-btn.warn { color:var(--warn); }
-.sess-btn.danger { color:var(--danger); }
-</style>
+    <!-- ── Auth & Access Channels ─────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-shield-halved"></i><span>Admin Auth &amp; Channels</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill">{{ settings.auth_channels|length }} auth</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="grid-2">
+                <div>
+                    <label class="s-label" for="admin_username">Admin Username</label>
+                    <input type="text" id="admin_username" class="s-input" value="{{ settings.admin_username }}" autocomplete="off">
+                </div>
+                <div>
+                    <label class="s-label" for="admin_password">Admin Password</label>
+                    <div style="position:relative">
+                        <input type="password" id="admin_password" class="s-input"
+                            placeholder="{% if settings.admin_password_set is defined and settings.admin_password_set %}•••••••• (set){% else %}Leave blank to keep{% endif %}"
+                            style="padding-right:2.5rem" autocomplete="new-password">
+                        <button type="button" onclick="togglePwdVisibility()"
+                            style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-sec);cursor:pointer">
+                            <i class="fa-solid fa-eye" id="eye-icon"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div style="margin-top:.8rem">
+                <label class="s-label" for="session_secret">Session Secret</label>
+                <div style="position:relative">
+                    <input type="password" id="session_secret" class="s-input"
+                        placeholder="{% if settings.session_secret_set is defined and settings.session_secret_set %}•••••••• (set){% else %}Leave blank to keep{% endif %}"
+                        style="padding-right:2.5rem" autocomplete="new-password">
+                    <button type="button" onclick="generateSessionSecret()" title="Generate random secret"
+                        style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-sec);cursor:pointer">
+                        <i class="fa-solid fa-dice"></i>
+                    </button>
+                </div>
+            </div>
+
+            <hr class="divider">
+
+            <label class="s-label">Auth Channels</label>
+            {% set anime_norm = settings.anime_channels | map('string') | map('replace', '-100', '') | list %}
+            {% set titles = settings.channel_titles or {} %}
+            <div class="multi-list-items" id="auth_channels_items">
+                {% for ch in settings.auth_channels %}
+                {% set is_anime = (ch | string | replace('-100', '')) in anime_norm %}
+                {% set t = titles.get(ch|string, ch|string) %}
+                <div class="multi-item auth-item">
+                    <span class="channel-chip" data-list="auth_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
+                    <label class="anime-check {% if is_anime %}is-anime{% endif %}" title="Anime priority (Kitsu → TVDB → TMDB → Cinemeta)">
+                        <input type="checkbox" class="anime-toggle" {% if is_anime %}checked{% endif %} onchange="syncAnimeChip(this)">
+                        <span>Anime</span>
+                    </label>
+                    <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="add-row">
+                <input type="text" id="auth_channels_new" class="s-input" placeholder="-100xxxxxxxxxx"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('auth_channels')}">
+                <button class="add-btn" onclick="addItem('auth_channels')">+ Add</button>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Manual Add Channels ─────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-hand-pointer"></i><span>Manual Channels</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill">{{ settings.manual_channels|length }} ch</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="multi-list-items" id="manual_channels_items">
+                {% for ch in settings.manual_channels %}
+                {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
+                <div class="multi-item">
+                    <span class="channel-chip" data-list="manual_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
+                    <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="add-row">
+                <input type="text" id="manual_channels_new" class="s-input" placeholder="-100xxxxxxxxxx"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('manual_channels')}">
+                <button class="add-btn" onclick="addItem('manual_channels')">+ Add</button>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Multi-Token Clients ─────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-brands fa-telegram"></i><span>Multi-Token Bots</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill">{{ settings.multi_tokens|length }} tokens</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="multi-list-items" id="multi_tokens_items">
+                {% for tok in settings.multi_tokens %}
+                <div class="multi-item">
+                    <input type="text" class="s-input" value="{{ tok }}" spellcheck="false" data-list="multi_tokens" placeholder="Bot token">
+                    <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="add-row">
+                <input type="text" id="multi_tokens_new" class="s-input" spellcheck="false" placeholder="Bot token (123456:ABC…)"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('multi_tokens')}">
+                <button class="add-btn" onclick="addItem('multi_tokens')">+ Add</button>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Helper Bots ─────────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-brands fa-telegram"></i><span>Helper Bots</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill">{{ settings.helper_tokens|length }} tokens</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="multi-list-items" id="helper_tokens_items">
+                {% for tok in settings.helper_tokens %}
+                <div class="multi-item">
+                    <input type="text" class="s-input" value="{{ tok }}" spellcheck="false" data-list="helper_tokens" placeholder="Bot token">
+                    <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="add-row">
+                <input type="text" id="helper_tokens_new" class="s-input" spellcheck="false" placeholder="Bot token (123456:ABC…)"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('helper_tokens')}">
+                <button class="add-btn" onclick="addItem('helper_tokens')">+ Add</button>
+            </div>
+        </div>
+    </details>
 
 <script>
 let sessLoginId = null;
@@ -1055,469 +721,526 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
 </script>
 
 
-<!-- ── Global Search (Userbot) ────────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-globe"></i> Global Search</h2>
-
-    <label class="toggle-wrap" style="{% if not userbot_configured %}opacity:0.5{% endif %}">
-        <input type="checkbox" class="toggle-input" id="global_search"
-            {% if settings.global_search %}checked{% endif %}
-            {% if not userbot_configured %}disabled{% endif %}
-            onchange="toggleGlobalSearchFields()">
-        <span class="toggle-track"></span>
-        <span class="toggle-label">
-            <strong>Enable Global Search</strong>
-            <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                Search media <strong>only in the channels listed below</strong>.
-                Results are tagged <strong>GLOBAL</strong> in the stream list
-                for items not in your local catalog.
+    <!-- ── Global Search (Userbot) ────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-globe"></i><span>Global Search</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.global_search else '' }}">{{ 'ON' if settings.global_search else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
             </span>
-        </span>
-    </label>
-
-    {% if not userbot_configured %}
-    <p style="color:var(--text-sec);font-size:0.8rem;margin-top:0.75rem">
-        <i class="fa-solid fa-circle-info"></i>
-        Connect your <strong>Telegram User Session</strong> above to unlock Global Search.
-    </p>
-    {% endif %}
-
-    <div id="global-search-fields"
-         style="{% if not settings.global_search %}display:none{% endif %}">
-
-        <hr class="divider">
-
-        <div id="global-search-channels-wrap"
-             style="{% if not userbot_configured %}opacity:0.5;pointer-events:none{% endif %}">
-
-            <label class="s-label">
-                GLOBAL SEARCH CHANNELS
-                <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                    — optional. If set, search is restricted to these channels. If empty, searches all channels globally (faster).
-                </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Searches Telegram channels via your Userbot when titles aren't indexed locally. Leave channels empty to search all visible channels.</div>
+            <label class="toggle-wrap" style="{% if not userbot_configured %}opacity:0.5{% endif %}">
+                <input type="checkbox" class="toggle-input" id="global_search"
+                    {% if settings.global_search %}checked{% endif %}
+                    {% if not userbot_configured %}disabled{% endif %}
+                    onchange="toggleGlobalSearchFields()">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Enable Global Search</strong>{% if not userbot_configured %}<span class="toggle-sub">Requires User Session</span>{% endif %}</span>
             </label>
-
-            <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-                <i class="fa-solid fa-circle-info"
-                   style="color:var(--info,var(--info))"></i>
-                Leave empty to search globally across all channels the account can see.
-                Otherwise enter channel IDs in <code>-100xxxxxxxxxx</code> format only.
-            </p>
-
-            <div class="multi-list-items" id="global_search_channels_items">
-                {% for ch in settings.global_search_channels %}
-                {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
-                <div class="multi-item">
-                    <span class="channel-chip" data-list="global_search_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
-                    <button class="remove-btn"
-                            onclick="removeItem(this)"
-                            title="Remove">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
+            <div id="global-search-fields" style="{% if not settings.global_search %}display:none{% endif %}">
+                <hr class="divider">
+                <div id="global-search-channels-wrap" style="{% if not userbot_configured %}opacity:0.5;pointer-events:none{% endif %}">
+                    <label class="s-label">Global Search Channels (optional)</label>
+                    <div class="multi-list-items" id="global_search_channels_items">
+                        {% for ch in settings.global_search_channels %}
+                        {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
+                        <div class="multi-item">
+                            <span class="channel-chip" data-list="global_search_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
+                            <button class="remove-btn" onclick="removeItem(this)" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <div class="add-row">
+                        <input type="text" id="global_search_channels_new" class="s-input" placeholder="-100xxxxxxxxxx"
+                            onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('global_search_channels')}">
+                        <button class="add-btn" onclick="addItem('global_search_channels')">+ Add</button>
+                    </div>
                 </div>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── New Content Announcements ──────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-bullhorn"></i><span>Announcements</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill {{ 'on' if settings.announce_new_content else '' }}">{{ 'ON' if settings.announce_new_content else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="announce_new_content" {% if settings.announce_new_content %}checked{% endif %} onchange="toggleAnnouncementFields()">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Announce new titles</strong></span>
+            </label>
+            <div id="announcement-fields" style="{% if not settings.announce_new_content %}display:none{% endif %}">
+                <hr class="divider">
+                <label class="s-label" for="announcement_channel">Channel ID (bot must be admin)</label>
+                <div class="multi-item">
+                    {% set ac_t = (settings.channel_titles or {}).get(settings.announcement_channel|string, settings.announcement_channel) %}
+                    <input type="text" id="announcement_channel" class="s-input"
+                        value="{{ ac_t if settings.announcement_channel else '' }}"
+                        data-id="{{ settings.announcement_channel }}"
+                        {% if settings.announcement_channel %}readonly{% endif %}
+                        placeholder="-100xxxxxxxxxx"
+                        oninput="if(!this.readOnly){this.dataset.id='';}">
+                    <button type="button" class="remove-btn" id="announcement_channel_clear"
+                        style="{% if not settings.announcement_channel %}display:none{% endif %}"
+                        onclick="clearSingleChannel('announcement_channel')" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Skip Channel ───────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-inbox"></i><span>Skip Channel</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.skip_channel else '' }}">{{ 'Set' if settings.skip_channel else 'Off' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Files failing metadata lookup are forwarded here with a note (never indexed). Bot must be admin.</div>
+            <label class="s-label" for="skip_channel">Channel ID</label>
+            <div class="multi-item">
+                {% set sc_t = (settings.channel_titles or {}).get(settings.skip_channel|string, settings.skip_channel) %}
+                <input type="text" id="skip_channel" class="s-input"
+                    value="{{ sc_t if settings.skip_channel else '' }}"
+                    data-id="{{ settings.skip_channel }}"
+                    {% if settings.skip_channel %}readonly{% endif %}
+                    placeholder="-100xxxxxxxxxx"
+                    oninput="if(!this.readOnly){this.dataset.id='';toggleSkipDeleteField();}">
+                <button type="button" class="remove-btn" id="skip_channel_clear"
+                    style="{% if not settings.skip_channel %}display:none{% endif %}"
+                    onclick="clearSingleChannel('skip_channel')" title="Remove"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <label class="toggle-wrap" id="delete_on_metadata_fail_wrap" style="margin-top:.85rem;{% if not settings.skip_channel %}display:none{% endif %}">
+                <input type="checkbox" class="toggle-input" id="delete_on_metadata_fail" {% if settings.delete_on_metadata_fail %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Delete original on fail</strong></span>
+            </label>
+        </div>
+    </details>
+
+    <p class="label-caps px-1 pt-2">App &amp; Maintenance</p>
+
+    <!-- ── General ────────────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-sliders"></i><span>General</span></span>
+            <span class="fold-meta"><i class="fa-solid fa-chevron-down fold-chev"></i></span>
+        </summary>
+        <div class="fold-body space-y-3">
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="replace_mode" {% if settings.replace_mode %}checked{% endif %} onchange="toggleDuplicateProtection()">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Replace Mode</strong><span class="toggle-sub">Overwrite existing entries on re-index</span></span>
+            </label>
+            <label class="toggle-wrap" id="dup-protect-wrap">
+                <input type="checkbox" class="toggle-input" id="duplicate_protection" {% if settings.duplicate_protection %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Duplicate Protection</strong><span class="toggle-sub">Skip files matching existing name &amp; size</span></span>
+            </label>
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="hide_catalog" {% if settings.hide_catalog %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Hide Catalog</strong><span class="toggle-sub">Require auth for public Stremio catalog</span></span>
+            </label>
+        </div>
+    </details>
+
+    <!-- ── Media & Content ────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-film"></i><span>Media &amp; URL</span></span>
+            <span class="fold-meta"><i class="fa-solid fa-chevron-down fold-chev"></i></span>
+        </summary>
+        <div class="fold-body">
+            <div class="grid-2">
+                <div>
+                    <label class="s-label" for="tmdb_api">TMDB API Key</label>
+                    <input type="text" id="tmdb_api" class="s-input" value="{{ settings.tmdb_api }}" autocomplete="off" placeholder="TMDB v3 key" spellcheck="false">
+                </div>
+                <div>
+                    <label class="s-label" for="tvdb_api">TVDB API Key</label>
+                    <input type="text" id="tvdb_api" class="s-input" value="{{ settings.tvdb_api }}" autocomplete="off" placeholder="TVDB v4 key" spellcheck="false">
+                </div>
+                <div>
+                    <label class="s-label" for="base_url">Base URL</label>
+                    <input type="url" id="base_url" class="s-input" value="{{ settings.base_url }}" placeholder="https://your-domain.com">
+                </div>
+            </div>
+            <hr class="divider">
+            <div class="grid-2">
+                <div>
+                    <label class="s-label" for="upstream_repo">Upstream Repo</label>
+                    <input type="text" id="upstream_repo" class="s-input" value="{{ settings.upstream_repo }}" placeholder="https://github.com/user/repo">
+                </div>
+                <div>
+                    <label class="s-label" for="upstream_branch">Upstream Branch</label>
+                    <input type="text" id="upstream_branch" class="s-input" value="{{ settings.upstream_branch }}" placeholder="master">
+                </div>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Poster Provider ────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-image"></i><span>Poster Provider</span></span>
+            <span class="fold-meta">
+                {% set p_name = 'BetterPoster' if settings.better_poster_enabled else ('RPDB' if settings.rpdb_enabled else ('Spatial' if settings.spatial_poster_enabled else ('Fanart' if settings.fanart_enabled else 'Default'))) %}
+                <span class="fold-pill {{ 'on' if p_name != 'Default' else '' }}">{{ p_name }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body space-y-3">
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="better_poster_enabled" {% if settings.better_poster_enabled %}checked{% endif %} onchange="togglePosterProvider('better')">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>BetterPoster</strong></span>
+            </label>
+            <div id="better-poster-wrap" style="{% if not settings.better_poster_enabled %}display:none{% endif %}">
+                <input type="text" id="better_poster" class="s-input" value="{{ settings.better_poster }}" autocomplete="off" spellcheck="false" placeholder="Custom URL (optional)">
+            </div>
+
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="rpdb_enabled" {% if settings.rpdb_enabled %}checked{% endif %} onchange="togglePosterProvider('rpdb')">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>RPDB</strong></span>
+            </label>
+            <div id="rpdb-wrap" style="{% if not settings.rpdb_enabled %}display:none{% endif %}">
+                <input type="text" id="rpdb_api_key" class="s-input" value="{{ settings.rpdb_api_key }}" autocomplete="off" spellcheck="false" placeholder="API key (blank = free tier)">
+            </div>
+
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="spatial_poster_enabled" {% if settings.spatial_poster_enabled %}checked{% endif %} onchange="togglePosterProvider('spatial')">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>SpatialPosters</strong></span>
+            </label>
+            <div id="spatial-poster-wrap" style="{% if not settings.spatial_poster_enabled %}display:none{% endif %}">
+                <input type="text" id="spatial_poster" class="s-input" value="{{ settings.spatial_poster }}" autocomplete="off" spellcheck="false" placeholder="Poster URL pattern">
+            </div>
+
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="fanart_enabled" {% if settings.fanart_enabled %}checked{% endif %} onchange="togglePosterProvider('fanart')">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Fanart.tv</strong></span>
+            </label>
+            <div id="fanart-wrap" class="space-y-2.5" style="{% if not settings.fanart_enabled %}display:none{% endif %}">
+                <input type="text" id="fanart_api_key" class="s-input" value="{{ settings.fanart_api_key }}" autocomplete="off" spellcheck="false" placeholder="Fanart.tv API key">
+                <label class="toggle-wrap">
+                    <input type="checkbox" class="toggle-input" id="fanart_low_res_poster" {% if settings.fanart_low_res_poster %}checked{% endif %}>
+                    <span class="toggle-track"></span>
+                    <span class="toggle-label"><strong>Faster artwork (phone friendly)</strong></span>
+                </label>
+                <label class="toggle-wrap">
+                    <input type="checkbox" class="toggle-input" id="fanart_shuffle" {% if settings.fanart_shuffle %}checked{% endif %} onchange="toggleFanartShuffle()">
+                    <span class="toggle-track"></span>
+                    <span class="toggle-label"><strong>Shuffle artwork</strong></span>
+                </label>
+                <div id="fanart-shuffle-wrap" style="{% if not settings.fanart_shuffle %}display:none{% endif %}">
+                    <label class="s-label" for="fanart_shuffle_interval">Shuffle interval (min, 0 = every load)</label>
+                    <input type="number" id="fanart_shuffle_interval" class="s-input" min="0" step="1" value="{{ settings.fanart_shuffle_interval }}" placeholder="5">
+                </div>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Stream Formatter ───────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Stream Formatter</span></span>
+            <span class="fold-meta">
+                {% set fmt = settings.stream_formatter or 'default' %}
+                <span class="fold-pill">{{ fmt|capitalize }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <label class="s-label" for="stream_formatter">Preset</label>
+            <select id="stream_formatter" class="s-input" onchange="toggleFormatter()">
+                <option value="default" {% if fmt == 'default' %}selected{% endif %}>Default</option>
+                <option value="prism" {% if fmt == 'prism' %}selected{% endif %}>Prism</option>
+                <option value="tamtaro" {% if fmt == 'tamtaro' %}selected{% endif %}>Tamtaro</option>
+                <option value="gdrive" {% if fmt == 'gdrive' %}selected{% endif %}>GDrive</option>
+                <option value="lightgdrive" {% if fmt == 'lightgdrive' %}selected{% endif %}>Light GDrive</option>
+                <option value="minimalisticgdrive" {% if fmt == 'minimalisticgdrive' %}selected{% endif %}>Minimalistic GDrive</option>
+                <option value="torrentio" {% if fmt == 'torrentio' %}selected{% endif %}>Torrentio</option>
+                <option value="torbox" {% if fmt == 'torbox' %}selected{% endif %}>TorBox</option>
+                <option value="custom" {% if fmt == 'custom' %}selected{% endif %}>Custom</option>
+            </select>
+
+            <div id="formatter-custom-wrap" style="margin-top:.85rem;{% if fmt != 'custom' %}display:none{% endif %}">
+                <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="s-label" for="formatter_name" style="margin:0">Name template</label>
+                    <select id="formatter_copy" class="s-input" style="width:auto;padding:.28rem .6rem;font-size:.76rem" onchange="copyPreset(this)">
+                        <option value="">Copy preset…</option>
+                        {% for key in formatter_presets %}<option value="{{ key }}">{{ key }}</option>{% endfor %}
+                    </select>
+                </div>
+                <textarea id="formatter_name" class="s-input font-mono text-xs" rows="3" spellcheck="false" oninput="schedulePreview()">{{ settings.formatter_name }}</textarea>
+                <label class="s-label" for="formatter_description" style="margin-top:.75rem">Description template</label>
+                <textarea id="formatter_description" class="s-input font-mono text-xs" rows="6" spellcheck="false" oninput="schedulePreview()">{{ settings.formatter_description }}</textarea>
+            </div>
+
+            <div id="formatter-preview-wrap" style="margin-top:.85rem;{% if fmt == 'default' %}display:none{% endif %}">
+                <label class="s-label" for="formatter_sample">Preview filename</label>
+                <input type="text" id="formatter_sample" class="s-input" spellcheck="false" oninput="schedulePreview()"
+                    value="Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.Atmos.7.1.ITA.ENG-GROUP.mkv">
+                <div style="display:flex;gap:.85rem;margin-top:.65rem;padding:.8rem;border-radius:.75rem;border:1px solid var(--border);background:#0f0f14;color:#e5e5e5;font-size:.78rem">
+                    <div id="formatter-preview-name" style="white-space:pre-wrap;font-weight:600;min-width:6rem;max-width:40%"></div>
+                    <div id="formatter-preview-desc" style="white-space:pre-wrap;min-width:0;overflow-wrap:anywhere"></div>
+                </div>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Proxy ──────────────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-network-wired"></i><span>Proxy</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill {{ 'on' if settings.http_proxy_url else '' }}">{{ 'ON' if settings.http_proxy_url else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body space-y-3">
+            <div>
+                <label class="s-label" for="http_proxy_url">HTTP Proxy URL</label>
+                <input type="url" id="http_proxy_url" class="s-input" value="{{ settings.http_proxy_url }}"
+                    placeholder="http://user:pass@host:port" oninput="toggleMediaflowFields()">
+            </div>
+            <div id="mediaflow-wrap" class="space-y-3" style="{% if not settings.http_proxy_url %}display:none{% endif %}">
+                <label class="toggle-wrap">
+                    <input type="checkbox" class="toggle-input" id="mediaflow_proxy" {% if settings.mediaflow_proxy %}checked{% endif %} onchange="toggleMediaflowFields()">
+                    <span class="toggle-track"></span>
+                    <span class="toggle-label"><strong>MediaFlow Proxy</strong></span>
+                </label>
+                <div id="mediaflow-password-wrap" style="{% if not settings.mediaflow_proxy %}display:none{% endif %}">
+                    <label class="s-label" for="mediaflow_password">MediaFlow API Password</label>
+                    <div style="position:relative">
+                        <input type="password" id="mediaflow_password" class="s-input" value="{{ settings.mediaflow_password }}"
+                            placeholder="api_password" style="padding-right:2.5rem" autocomplete="off" spellcheck="false">
+                        <button type="button" onclick="toggleMfPwdVisibility()"
+                            style="position:absolute;right:.75rem;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-sec);cursor:pointer">
+                            <i class="fa-solid fa-eye" id="mf-eye-icon"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+            <label class="toggle-wrap">
+                <input type="checkbox" class="toggle-input" id="show_proxy_and_non_proxy_both" {% if settings.show_proxy_and_non_proxy_both %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Show Proxy &amp; Direct Streams</strong></span>
+            </label>
+        </div>
+    </details>
+
+    <!-- ── Cloudflare Streaming ───────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-brands fa-cloudflare"></i><span>Cloudflare Worker</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill {{ 'on' if settings.cf_stream_mode and settings.cf_stream_mode != 'off' else '' }}">{{ (settings.cf_stream_mode or 'off')|upper }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body space-y-3">
+            <div>
+                <label class="s-label" for="cf_stream_url">Worker URL</label>
+                <input type="url" id="cf_stream_url" class="s-input" value="{{ settings.cf_stream_url }}" placeholder="https://telestream.your-name.workers.dev">
+            </div>
+            <div>
+                <label class="s-label" for="cf_stream_secret">Shared Secret</label>
+                <input type="password" id="cf_stream_secret" class="s-input" value="{{ settings.cf_stream_secret }}" placeholder="Worker secret" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+                <label class="s-label" for="cf_stream_mode">Stremio Links</label>
+                <select id="cf_stream_mode" class="s-input">
+                    <option value="off" {% if settings.cf_stream_mode == "off" %}selected{% endif %}>Off</option>
+                    <option value="cloudflare" {% if settings.cf_stream_mode == "cloudflare" %}selected{% endif %}>Cloudflare only</option>
+                    <option value="both" {% if settings.cf_stream_mode == "both" %}selected{% endif %}>Both</option>
+                </select>
+            </div>
+            <a href="https://proxy.weebzonex.workers.dev" target="_blank" rel="noopener" class="add-btn" style="display:inline-flex;align-items:center;gap:.45rem;text-decoration:none">
+                <i class="fa-solid fa-bolt"></i> Get Worker
+            </a>
+        </div>
+    </details>
+
+    <!-- ── WebDAV ─────────────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-hard-drive"></i><span>WebDAV</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill">/webdav/TOKEN/</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Mount at <code id="webdav-url-hint">/webdav/&lt;API_TOKEN&gt;/</code> (<code>Movies/</code> &amp; <code>TV Shows/</code>). Leave credentials blank to disable Basic auth.</div>
+            <div class="s-grid">
+                <div>
+                    <label class="s-label" for="webdav_user">Username</label>
+                    <input type="text" id="webdav_user" class="s-input" value="{{ settings.webdav_user | default('', true) }}" placeholder="Optional" autocomplete="off" spellcheck="false">
+                </div>
+                <div>
+                    <label class="s-label" for="webdav_password">Password</label>
+                    <div style="position:relative">
+                        <input type="password" id="webdav_password" class="s-input" value="{{ settings.webdav_password | default('', true) }}" placeholder="Optional" style="padding-right:2.5rem" autocomplete="off" spellcheck="false">
+                        <button type="button" onclick="toggleWebdavPwdVisibility()"
+                            style="position:absolute;right:.75rem;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-sec);cursor:pointer">
+                            <i class="fa-solid fa-eye" id="webdav-eye-icon"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </details>
+
+    <!-- ── Databases ──────────────────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-database"></i><span>Databases</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill">{{ settings.database_list|length }} DBs</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Tracking &amp; Storage 1 are locked. Extra storage nodes hot-connect; only append new URIs or remove from the end.</div>
+            <div class="space-y-2 mb-3">
+                {% for entry in settings.database_list %}
+                    {% if entry.locked %}
+                    <div class="multi-item" style="opacity:.65">
+                        <input type="text" class="s-input" value="{{ entry.uri_masked }}" disabled style="cursor:not-allowed">
+                        <span style="flex-shrink:0;font-size:.68rem;font-weight:600;text-transform:uppercase;padding:.35rem .65rem;border-radius:.5rem;background:color-mix(in srgb,var(--text-sec) 15%,transparent);color:var(--text-sec);white-space:nowrap">
+                            <i class="fa-solid fa-lock"></i> {{ "Tracking" if entry.type == "tracking" else "Storage 1" }}
+                        </span>
+                    </div>
+                    {% endif %}
                 {% endfor %}
             </div>
-
+            <label class="s-label">Extra Storage Nodes</label>
+            <div class="multi-list-items" id="extra_databases_items">
+                {% for entry in settings.database_list %}
+                    {% if not entry.locked %}
+                    <div class="multi-item">
+                        <input type="text" class="s-input" value="{{ entry.full_uri }}" spellcheck="false" data-list="extra_databases" placeholder="mongodb+srv://...">
+                        <span title="{{ 'Connected' if entry.connected else 'Disconnected' }}" style="flex-shrink:0;width:.6rem;height:.6rem;border-radius:50%;background:{{ 'var(--ok)' if entry.connected else 'var(--danger)' }}"></span>
+                        <button class="remove-btn" onclick="removeItem(this)" title="Remove from end"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                    {% endif %}
+                {% endfor %}
+            </div>
             <div class="add-row">
-                <input type="text"
-                       id="global_search_channels_new"
-                       class="s-input"
-                       placeholder="-100xxxxxxxxxx (channels only)"
-                       onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('global_search_channels')}">
+                <input type="text" id="extra_databases_new" class="s-input" spellcheck="false" placeholder="mongodb+srv://..."
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('extra_databases')}">
+                <button class="add-btn" onclick="addItem('extra_databases')">+ Add</button>
+            </div>
+        </div>
+    </details>
 
-                <button class="add-btn"
-                        onclick="addItem('global_search_channels')">
-                    + Add Channel
+    <!-- ── System & Maintenance ───────────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-server"></i><span>System, Logs &amp; Restart</span></span>
+            <span class="fold-meta"><i class="fa-solid fa-chevron-down fold-chev"></i></span>
+        </summary>
+        <div class="fold-body">
+            <div class="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+                <label class="s-label" style="margin:0">Database Stats</label>
+                <button class="add-btn" type="button" onclick="loadDbStats(this)"><i class="fa-solid fa-rotate"></i> Refresh</button>
+            </div>
+            <div class="stat-grid" id="stats-grid">
+                <div class="hint" style="grid-column:1/-1"><i class="fa-solid fa-spinner fa-spin"></i> Loading…</div>
+            </div>
+
+            <hr class="divider">
+
+            <div class="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+                <label class="s-label" style="margin:0">Logs</label>
+                <div class="flex items-center gap-2 flex-wrap">
+                    <label class="anime-check" title="Auto-refresh every 2s">
+                        <input type="checkbox" id="log-live-toggle" onchange="toggleLiveLogs()"><span>Live</span>
+                    </label>
+                    <button class="add-btn" type="button" onclick="loadLogs(this)"><i class="fa-solid fa-rotate"></i></button>
+                    <button class="add-btn" type="button" onclick="window.open('/api/admin/logs/download','_blank')"><i class="fa-solid fa-download"></i></button>
+                </div>
+            </div>
+            <pre id="log-view" style="background:color-mix(in srgb,var(--bg) 80%,#000);border:1px solid var(--border);
+                border-radius:.75rem;padding:.85rem;font-family:'JetBrains Mono',monospace;font-size:.72rem;
+                line-height:1.45;color:var(--text);max-height:260px;overflow:auto;white-space:pre-wrap;
+                word-break:break-word;margin:0">Loading logs…</pre>
+
+            <hr class="divider">
+
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+                <span class="hint">Pull upstream changes &amp; restart server</span>
+                <button id="restart-btn" onclick="restartApp()" class="btn-danger px-4 py-2 text-sm">
+                    <i class="fa-solid fa-power-off"></i><span>Restart App</span>
                 </button>
             </div>
-
         </div>
-    </div>
-</div>
-
-
-
-
-<!-- ── New Content Announcements ──────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-bullhorn"></i> New Content Announcements</h2>
-
-    <label class="toggle-wrap">
-        <input type="checkbox" class="toggle-input" id="announce_new_content"
-            {% if settings.announce_new_content %}checked{% endif %}
-            onchange="toggleAnnouncementFields()">
-        <span class="toggle-track"></span>
-        <span class="toggle-label">
-            <strong>Announce New Titles</strong>
-            <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                Auto-post a poster card to a Telegram channel the first time a
-                new movie or series is added. Each title is announced only once.
-            </span>
-        </span>
-    </label>
-
-    <div id="announcement-fields"
-         style="{% if not settings.announce_new_content %}display:none{% endif %}">
-        <hr class="divider">
-        <label class="s-label" for="announcement_channel">ANNOUNCEMENT CHANNEL</label>
-        <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-            <i class="fa-solid fa-circle-info"></i>
-            Channel ID only in <code>-100xxxxxxxxxx</code> format (channels only).
-            The bot must be an <strong>admin</strong> in that channel.
-        </p>
-        <div class="multi-item" style="margin-top:0.25rem">
-            {% set ac_t = (settings.channel_titles or {}).get(settings.announcement_channel|string, settings.announcement_channel) %}
-            <input type="text" id="announcement_channel" class="s-input"
-                value="{{ ac_t if settings.announcement_channel else '' }}"
-                data-id="{{ settings.announcement_channel }}"
-                {% if settings.announcement_channel %}readonly{% endif %}
-                placeholder="-100xxxxxxxxxx (channels only)"
-                oninput="if(!this.readOnly){this.dataset.id='';}">
-            <button type="button" class="remove-btn" id="announcement_channel_clear"
-                style="{% if not settings.announcement_channel %}display:none{% endif %}"
-                onclick="clearSingleChannel('announcement_channel')" title="Remove">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-        </div>
-    </div>
-</div>
-
-
-    <!-- ── Skip Channel (metadata failures) ────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-inbox"></i> Skip Channel</h2>
-        <label class="s-label" for="skip_channel">SKIP CHANNEL
-            <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                — when a file forwarded to an auth channel fails to index (title, quality or a
-                match is missing/wrong), the bot copies it here with a note describing what to fix.
-                Files sent to this channel are <strong>not</strong> indexed. Only one channel is
-                allowed and the bot must be an <strong>admin</strong> here.</span>
-        </label>
-        <div class="multi-item" style="margin-top:0.25rem">
-            {% set sc_t = (settings.channel_titles or {}).get(settings.skip_channel|string, settings.skip_channel) %}
-            <input type="text" id="skip_channel" class="s-input"
-                value="{{ sc_t if settings.skip_channel else '' }}"
-                data-id="{{ settings.skip_channel }}"
-                {% if settings.skip_channel %}readonly{% endif %}
-                placeholder="-100xxxxxxxxxx (channels only)"
-                oninput="if(!this.readOnly){this.dataset.id='';toggleSkipDeleteField();}">
-            <button type="button" class="remove-btn" id="skip_channel_clear"
-                style="{% if not settings.skip_channel %}display:none{% endif %}"
-                onclick="clearSingleChannel('skip_channel')" title="Remove">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-        </div>
-
-        <label class="toggle-wrap" id="delete_on_metadata_fail_wrap" style="margin-top:1.25rem;{% if not settings.skip_channel %}display:none{% endif %}">
-            <input type="checkbox" class="toggle-input" id="delete_on_metadata_fail"
-                {% if settings.delete_on_metadata_fail %}checked{% endif %}>
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Delete original on metadata fail</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    After a failed file is copied to the skip channel, remove it from the main channel.
-                </span>
-            </span>
-        </label>
-    </div>
-
-    <!-- ── Proxy ───────────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-network-wired"></i> Proxy Settings</h2>
-        <div style="margin-bottom:1rem">
-            <label class="s-label" for="http_proxy_url">HTTP Proxy URL</label>
-            <input type="url" id="http_proxy_url" class="s-input"
-                value="{{ settings.http_proxy_url }}"
-                placeholder="http://user:pass@host:port or leave empty"
-                oninput="toggleMediaflowFields()">
-        </div>
-
-        <div id="mediaflow-wrap" style="{% if not settings.http_proxy_url %}display:none{% endif %}">
-            <label class="toggle-wrap" style="margin-bottom:1rem">
-                <input type="checkbox" class="toggle-input" id="mediaflow_proxy"
-                    {% if settings.mediaflow_proxy %}checked{% endif %}
-                    onchange="toggleMediaflowFields()">
-                <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>MediaFlow Proxy</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Wrap streams as <code>/proxy/stream?d=&lt;url&gt;&amp;api_password=&lt;pass&gt;</code>
-                    </span>
-                </span>
-            </label>
-            <div id="mediaflow-password-wrap"
-                 style="margin-bottom:1rem;{% if not settings.mediaflow_proxy %}display:none{% endif %}">
-                <label class="s-label" for="mediaflow_password">MediaFlow API Password</label>
-                <div style="position:relative">
-                    <input type="password" id="mediaflow_password" class="s-input"
-                        value="{{ settings.mediaflow_password }}"
-                        placeholder="api_password" style="padding-right:2.5rem"
-                        autocomplete="off" spellcheck="false">
-                    <button type="button" onclick="toggleMfPwdVisibility()"
-                        style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);
-                               background:none;border:none;color:var(--text-sec);cursor:pointer">
-                        <i class="fa-solid fa-eye" id="mf-eye-icon"></i>
-                    </button>
-                </div>
-            </div>
-        </div>
-
-        <label class="toggle-wrap">
-            <input type="checkbox" class="toggle-input" id="show_proxy_and_non_proxy_both"
-                {% if settings.show_proxy_and_non_proxy_both %}checked{% endif %}>
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Show Proxy &amp; Non-Proxy Streams</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Expose both proxied and direct stream links in Stremio
-                </span>
-            </span>
-        </label>
-    </div>
-
-
-    <!-- ── Cloudflare Streaming ────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-brands fa-cloudflare"></i> Cloudflare Streaming</h2>
-        <p style="font-size:0.8rem;color:var(--text-sec);margin:-0.25rem 0 1rem">
-            Stream video from a Cloudflare streaming Worker instead of this server. Catalogs, tokens and
-            limits stay here; the Worker reports each token's usage back. Enter the URL and secret you were given.
-        </p>
-        <a href="https://proxy.weebzonex.workers.dev" target="_blank" rel="noopener" class="add-btn" style="display:inline-flex;align-items:center;gap:.5rem;margin-bottom:1rem;text-decoration:none">
-            <i class="fa-solid fa-bolt"></i> Get Cloudflare streaming
-        </a>
-        <p style="font-size:0.75rem;color:var(--text-sec);margin:-0.5rem 0 1rem">
-            Recommended on free hosts (Koyeb, Render, orkestr): video then streams fast from Cloudflare instead of a slow, sleeping free server.
-            After buying, you get the Worker URL and secret on Telegram.
-        </p>
-        <div style="margin-bottom:1rem">
-            <label class="s-label" for="cf_stream_url">Worker URL</label>
-            <input type="url" id="cf_stream_url" class="s-input"
-                value="{{ settings.cf_stream_url }}"
-                placeholder="https://telestream.your-name.workers.dev">
-        </div>
-        <div style="margin-bottom:1rem">
-            <label class="s-label" for="cf_stream_secret">Shared Secret</label>
-            <input type="password" id="cf_stream_secret" class="s-input"
-                value="{{ settings.cf_stream_secret }}"
-                placeholder="The secret that came with your Worker URL"
-                autocomplete="off" spellcheck="false">
-        </div>
-        <div>
-            <label class="s-label" for="cf_stream_mode">Stremio Links</label>
-            <select id="cf_stream_mode" class="s-input">
-                <option value="off" {% if settings.cf_stream_mode == "off" %}selected{% endif %}>Off — stream from this server</option>
-                <option value="cloudflare" {% if settings.cf_stream_mode == "cloudflare" %}selected{% endif %}>Cloudflare only</option>
-                <option value="both" {% if settings.cf_stream_mode == "both" %}selected{% endif %}>Both — Cloudflare and direct</option>
-            </select>
-        </div>
-    </div>
-    
-    <!-- ── WebDAV ──────────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-hard-drive"></i> WebDAV</h2>
-        <p style="font-size:0.82rem;color:var(--text-sec);margin-bottom:1rem">
-            Expose your library as a virtual filesystem.
-            URL: <code id="webdav-url-hint">/webdav/&lt;API_TOKEN&gt;/</code>
-            Use any valid Stremio API token in the path. Optional Basic auth below.
-        </p>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" style="margin-bottom:1rem">
-            <div>
-                <label class="s-label" for="webdav_user">WebDAV Username</label>
-                <input type="text" id="webdav_user" class="s-input"
-                    value="{{ settings.webdav_user | default('', true) }}"
-                    placeholder="Leave empty to disable Basic auth"
-                    autocomplete="off" spellcheck="false">
-            </div>
-            <div>
-                <label class="s-label" for="webdav_password">WebDAV Password</label>
-                <div style="position:relative">
-                    <input type="password" id="webdav_password" class="s-input"
-                        value="{{ settings.webdav_password | default('', true) }}"
-                        placeholder="Optional"
-                        style="padding-right:2.5rem"
-                        autocomplete="off" spellcheck="false">
-                    <button type="button" onclick="toggleWebdavPwdVisibility()"
-                        style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);
-                               background:none;border:none;color:var(--text-sec);cursor:pointer">
-                        <i class="fa-solid fa-eye" id="webdav-eye-icon"></i>
-                    </button>
-                </div>
-            </div>
-        </div>
-        <p style="font-size:0.78rem;color:var(--text-sec)">
-            <i class="fa-solid fa-circle-info"></i>
-            Movies: <code>/webdav/TOKEN/Movies/</code> ·
-            TV: <code>/webdav/TOKEN/TV Shows/</code> ·
-            NFO files are generated automatically.
-        </p>
-    </div>
-
-<!-- ── Databases ────────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-database"></i> Databases</h2>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Tracking and Storage 1 are required to boot the app and can't be edited
-            here. Additional storage databases connect/disconnect instantly when
-            saved — no restart needed. For data-safety reasons you can only
-            <strong>append</strong> new databases or <strong>remove from the end</strong>
-            of the list — editing or deleting one in the middle is rejected on save,
-            since existing media documents reference databases by position.
-        </p>
-
-        <!-- Locked databases (rendered from db.get_database_list()) -->
-        <div class="space-y-2 mb-4">
-            {% for entry in settings.database_list %}
-                {% if entry.locked %}
-                <div class="multi-item" style="opacity:0.65">
-                    <input type="text" class="s-input" value="{{ entry.uri_masked }}" disabled
-                        style="cursor:not-allowed">
-                    <span style="flex-shrink:0;font-size:0.7rem;font-weight: 600;text-transform:uppercase;
-                                 padding:0.4rem 0.7rem;border-radius:0.5rem;
-                                 background:color-mix(in srgb,var(--text-sec) 15%,transparent);
-                                 color:var(--text-sec);white-space:nowrap">
-                        <i class="fa-solid fa-lock"></i>
-                        {{ "Tracking" if entry.type == "tracking" else "Storage 1" }}
-                    </span>
-                </div>
-                {% endif %}
-            {% endfor %}
-        </div>
-
-        <hr class="divider">
-
-        <label class="s-label">EXTRA STORAGE DATABASES
-            <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                — additional Mongo URIs for media storage rotation</span>
-        </label>
-        <div class="multi-list-items" id="extra_databases_items">
-            {% for entry in settings.database_list %}
-                {% if not entry.locked %}
-                <div class="multi-item">
-                    <input type="text" class="s-input" value="{{ entry.full_uri }}" spellcheck="false"
-                        data-list="extra_databases" placeholder="mongodb+srv://user:pass@host/...">
-                    <span title="{{ 'Connected' if entry.connected else 'Disconnected' }}"
-                        style="flex-shrink:0;width:0.6rem;height:0.6rem;border-radius:50%;
-                               background:{{ 'var(--ok)' if entry.connected else 'var(--danger)' }}"></span>
-                    <button class="remove-btn" onclick="removeItem(this)" title="Remove (only safe from the end of the list)">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                </div>
-                {% endif %}
-            {% endfor %}
-        </div>
-        <div class="add-row">
-            <input type="text" id="extra_databases_new" class="s-input" spellcheck="false"
-                placeholder="mongodb+srv://user:pass@host/..."
-                onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('extra_databases')}">
-            <button class="add-btn" onclick="addItem('extra_databases')">+ Add Database</button>
-        </div>
-    </div>
-
-    <!-- ── Multi-Token Clients ─────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-brands fa-telegram"></i> Multi-Token Clients</h2>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Additional bot tokens used for parallel streaming. Changes reinitialise
-            the client pool immediately (no restart needed).
-        </p>
-        <div class="multi-list-items" id="multi_tokens_items">
-            {% for tok in settings.multi_tokens %}
-            <div class="multi-item">
-                <input type="text" class="s-input" value="{{ tok }}" spellcheck="false"
-                    data-list="multi_tokens" placeholder="Bot token">
-                <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
-            </div>
-            {% endfor %}
-        </div>
-        <div class="add-row">
-            <input type="text" id="multi_tokens_new" class="s-input" spellcheck="false"
-                placeholder="New bot token (1234567890:ABCdef…)"
-                onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('multi_tokens')}">
-            <button class="add-btn" onclick="addItem('multi_tokens')">+ Add Token</button>
-        </div>
-    </div>
-
-    <!-- ── Helper Bots ─────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-brands fa-telegram"></i> Helper Bots</h2>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Bots that copy files into users' own channels. Add them as admins in your storage channels.
-            Users can add their own bots from the addon page only while at least one helper bot is set.
-        </p>
-        <div class="multi-list-items" id="helper_tokens_items">
-            {% for tok in settings.helper_tokens %}
-            <div class="multi-item">
-                <input type="text" class="s-input" value="{{ tok }}" spellcheck="false"
-                    data-list="helper_tokens" placeholder="Bot token">
-                <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
-            </div>
-            {% endfor %}
-        </div>
-        <div class="add-row">
-            <input type="text" id="helper_tokens_new" class="s-input" spellcheck="false"
-                placeholder="New bot token (1234567890:ABCdef…)"
-                onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('helper_tokens')}">
-            <button class="add-btn" onclick="addItem('helper_tokens')">+ Add Token</button>
-        </div>
-    </div>
+    </details>
 
     <!-- ── Backup & Restore ───────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-box-archive"></i> Backup &amp; Restore</h2>
-        <p class="bk-desc">
-            Export everything — settings, custom catalogs, subscription plans and access tokens — to a JSON file,
-            or restore from one. Passwords and the session secret are never exported, but the file can hold bot
-            tokens and database URIs, so keep it private.
-        </p>
-
-        <div class="bk-actions">
-            <a href="/api/admin/backup/export" class="bk-btn bk-export" download>
-                <span class="bk-ic"><i class="fa-solid fa-cloud-arrow-down"></i></span>
-                <span class="bk-txt"><b>Export</b><small>Download backup</small></span>
-            </a>
-            <input type="file" id="restore-file" accept="application/json,.json" style="display:none" onchange="restoreBackup(this)">
-            <button type="button" id="restore-btn" class="bk-btn bk-import"
-                    onclick="document.getElementById('restore-file').click()">
-                <span class="bk-ic"><i class="fa-solid fa-cloud-arrow-up"></i></span>
-                <span class="bk-txt"><b>Import</b><small>Restore from file</small></span>
-            </button>
-            <a href="/api/admin/backup/library" class="bk-btn bk-export" style="grid-column:1/-1" download>
-                <span class="bk-ic"><i class="fa-solid fa-mobile-screen-button"></i></span>
-                <span class="bk-txt"><b>Library for TeleStremio</b><small>Movies, series &amp; channels</small></span>
-            </a>
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-box-archive"></i><span>Backup &amp; Restore</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Exports settings, catalogs, plans, and tokens (excludes secrets). Keep exported files private since they include tokens &amp; DB URIs.</div>
+            <div class="bk-actions">
+                <a href="/api/admin/backup/export" class="bk-btn bk-export" download>
+                    <span class="bk-ic"><i class="fa-solid fa-cloud-arrow-down"></i></span>
+                    <span class="bk-txt"><b>Export</b><small>Settings &amp; data</small></span>
+                </a>
+                <input type="file" id="restore-file" accept="application/json,.json" style="display:none" onchange="restoreBackup(this)">
+                <button type="button" id="restore-btn" class="bk-btn bk-import" onclick="document.getElementById('restore-file').click()">
+                    <span class="bk-ic"><i class="fa-solid fa-cloud-arrow-up"></i></span>
+                    <span class="bk-txt"><b>Import</b><small>Restore JSON</small></span>
+                </button>
+                <a href="/api/admin/backup/library" class="bk-btn bk-export" style="grid-column:1/-1" download>
+                    <span class="bk-ic"><i class="fa-solid fa-mobile-screen-button"></i></span>
+                    <span class="bk-txt"><b>TeleStremio Export</b><small>Movies, series &amp; channels</small></span>
+                </a>
+            </div>
+            <div id="restore-status" class="bk-status" style="display:none"></div>
         </div>
+    </details>
 
-        <div id="restore-status" class="bk-status" style="display:none"></div>
-
-        <div class="bk-chips">
-            <span class="bk-chip"><i class="fa-solid fa-gear"></i> Settings</span>
-            <span class="bk-chip"><i class="fa-solid fa-layer-group"></i> Custom catalogs</span>
-            <span class="bk-chip"><i class="fa-solid fa-credit-card"></i> Plans</span>
-            <span class="bk-chip"><i class="fa-solid fa-key"></i> Access tokens</span>
+    <!-- ── Contributors ───────────────────────────────────────────────── -->
+    <details class="fold-card" id="contributors-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-people-group"></i><span>Contributors</span></span>
+            <span class="fold-meta"><i class="fa-solid fa-chevron-down fold-chev"></i></span>
+        </summary>
+        <div class="fold-body">
+            <div class="flex justify-end mb-2">
+                <a href="https://github.com/weebzone/Telegram-Stremio/graphs/contributors" target="_blank" rel="noopener" class="text-xs" style="color:var(--primary)">GitHub <i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+            </div>
+            <div id="contributors" class="contrib-grid" aria-live="polite">
+                <div class="contrib-skel"></div><div class="contrib-skel"></div>
+            </div>
         </div>
-
-        <p class="bk-warn">
-            <i class="fa-solid fa-triangle-exclamation"></i>
-            Restoring replaces your catalogs, plans and tokens, and reconnects extra databases and bot tokens from the file.
-            The TeleStremio library file is restored in TeleStremio under Settings → Backup → Import file, and replaces the library there.
-        </p>
-    </div>
-
-    <div class="settings-card" id="contributors-card">
-        <div class="flex items-center justify-between flex-wrap gap-2" style="margin-bottom:.35rem">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-people-group"></i> Contributors</h2>
-            <a href="https://github.com/weebzone/Telegram-Stremio/graphs/contributors" target="_blank" rel="noopener" class="text-sm" style="color:var(--primary)">View on GitHub <i class="fa-solid fa-arrow-up-right-from-square text-xs"></i></a>
-        </div>
-        <p class="hint" style="margin-bottom:1rem">The people who build Telegram Stremio. Updated live from GitHub.</p>
-        <div id="contributors" class="contrib-grid" aria-live="polite">
-            <div class="contrib-skel"></div><div class="contrib-skel"></div><div class="contrib-skel"></div>
-        </div>
-    </div>
+    </details>
 
 </div><!-- /settings-root -->
 
@@ -1946,8 +1669,10 @@ async function clearBufferCache() {
         const data = await res.json();
         if (res.ok) {
             showToast(data.message || 'Chunk cache cleared.', 'success', 'Cleared');
-            const liveEl = document.getElementById('buffer-live-stats');
-            if (liveEl) liveEl.textContent = 'Live: cache cleared (0.0 MiB in RAM / 0.0 MiB on disk).';
+            const ramEl = document.getElementById('buffer-ram-val');
+            const diskEl = document.getElementById('buffer-disk-val');
+            if (ramEl) ramEl.textContent = '0.0 MiB';
+            if (diskEl) diskEl.textContent = '0.0 MiB';
         } else {
             showToast(data.detail || 'Could not clear cache.', 'error', 'Error');
         }

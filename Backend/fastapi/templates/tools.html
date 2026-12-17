@@ -147,372 +147,313 @@
 <header class="page-head">
     <div>
         <h1 class="page-title">Tools</h1>
-        <p class="page-sub">Scan, index and maintain your library</p>
+        <p class="page-sub">Scan, upload, bots &amp; cleanup</p>
     </div>
 </header>
 
-<div class="space-y-6">
+<div class="space-y-3">
 
     <!-- ══ Manual Upload Session ═════════════════════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-cloud-arrow-up"></i> Manual Upload Session</h2>
-            <span id="ms-status-pill" class="status-pill status-idle">No session</span>
-        </div>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-cloud-arrow-up"></i><span>Manual Upload</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span id="ms-status-pill" class="status-pill status-idle">No session</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Pick a title, start a session, and forward files — each file attaches automatically.</div>
 
-        <p class="hint mt-3 mb-4">
-            Pick a title, start a session, then forward files — each one attaches automatically.
-        </p>
-
-        <!-- Active session banner -->
-        <div id="ms-active" class="hidden mb-4" style="border:1px solid color-mix(in srgb, var(--ok) 35%, transparent);background:color-mix(in srgb, var(--ok) 10%, transparent);border-radius:0.9rem;padding:0.9rem 1.1rem">
-            <div class="flex items-center justify-between flex-wrap gap-2">
-                <div class="min-w-0">
-                    <div class="text-sm font-semibold" id="ms-active-title">—</div>
-                    <div class="hint" id="ms-active-detail"></div>
-                </div>
-                <button class="btn btn-danger" onclick="endManualSession()"><i class="fa-solid fa-stop"></i> End session</button>
-            </div>
-            <p class="hint mt-2" style="color:var(--ok)">
-                <i class="fa-solid fa-circle-check"></i> Session is live — forward the files now, then click <strong>End session</strong> when finished.
-            </p>
-        </div>
-
-        <!-- Setup (hidden while a session is active) -->
-        <div id="ms-setup">
-            <label class="s-label">Find a title (your library, IMDb / Cinemeta or TMDB)</label>
-            <div class="flex flex-col sm:flex-row gap-2">
-                <input id="ms-query" class="flex-1" placeholder="Title (with or without year), IMDb id/link, or TMDB id/link"
-                       style="background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.7rem 1rem;color:var(--text);outline:none"
-                       onkeydown="if(event.key==='Enter'){event.preventDefault();searchManualSession();}">
-                <button class="btn btn-primary" onclick="searchManualSession()"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
-            </div>
-            <p id="ms-search-state" class="hint mt-2" style="display:none"></p>
-
-            <div id="ms-results" class="chip-list mt-3" style="display:none"></div>
-
-            <!-- Selected + options -->
-            <div id="ms-selected-box" class="hidden mt-4" style="border:1px solid var(--border);border-radius:0.9rem;padding:0.9rem 1.1rem">
-                <div class="flex items-center gap-3">
-                    <img id="ms-sel-poster" src="" alt="" style="width:2.75rem;height:4rem;object-fit:cover;border-radius:0.4rem;flex-shrink:0;background:var(--card)">
-                    <div class="min-w-0 flex-1">
-                        <div class="text-sm font-semibold truncate" id="ms-sel-title">—</div>
-                        <div class="hint" id="ms-sel-sub"></div>
+            <div id="ms-active" class="hidden mb-3" style="border:1px solid color-mix(in srgb, var(--ok) 35%, transparent);background:color-mix(in srgb, var(--ok) 10%, transparent);border-radius:0.85rem;padding:0.8rem 1rem">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div class="min-w-0">
+                        <div class="text-sm font-semibold" id="ms-active-title">—</div>
+                        <div class="hint" id="ms-active-detail"></div>
                     </div>
+                    <button class="btn btn-danger" onclick="endManualSession()"><i class="fa-solid fa-stop"></i> End session</button>
                 </div>
+            </div>
 
-                <!-- Real (TMDB/IMDb) title: metadata read from each file -->
-                <div id="ms-real-note" class="hidden mt-3">
-                    <p class="hint" style="border:1px solid color-mix(in srgb, var(--info) 30%, transparent);background:color-mix(in srgb, var(--info) 8%, transparent);border-radius:0.75rem;padding:0.7rem 0.9rem">
-                        <i class="fa-solid fa-wand-magic-sparkles" style="color:var(--info)"></i>
-                        Season, episode and quality are read from each file's name/caption automatically.
-                        Forward files to your <strong>auth</strong> or <strong>manual</strong> channel.
-                    </p>
-                    <div id="ms-real-tv-season" class="hidden mt-3">
-                        <label class="s-label">Fallback season (optional)</label>
-                        <input id="ms-real-season" type="number" min="0" placeholder="Only if files have no season, e.g. anime absolute numbers"
-                               style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
-                        <p class="hint mt-2">
-                            <i class="fa-solid fa-circle-info"></i> Leave empty when files already contain <code>S01E05</code>-style numbering.
-                            Set it for absolute-numbered files like <code>One Piece - 1142 (1080p).mkv</code> — the episode (1142)
-                            is read from the name and placed in this season.
-                        </p>
-                    </div>
+            <div id="ms-setup">
+                <label class="s-label">Title, IMDb or TMDB ID</label>
+                <div class="flex flex-col sm:flex-row gap-2">
+                    <input id="ms-query" class="flex-1" placeholder="Title, tt12345, or TMDB link"
+                           style="background:var(--bg);border:1px solid var(--border);border-radius:0.85rem;padding:0.62rem 0.9rem;color:var(--text);outline:none"
+                           onkeydown="if(event.key==='Enter'){event.preventDefault();searchManualSession();}">
+                    <button class="btn btn-primary" onclick="searchManualSession()"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
                 </div>
+                <p id="ms-search-state" class="hint mt-2" style="display:none"></p>
 
-                <!-- Personal title: manual metadata -->
-                <div id="ms-personal-fields" class="hidden mt-3">
-                    <div id="ms-tv-fields" class="hidden grid grid-cols-2 gap-3">
-                        <div>
-                            <label class="s-label">Season <span style="color:var(--danger)">*</span></label>
-                            <input id="ms-season" type="number" min="0" placeholder="e.g. 1"
-                                   style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
+                <div id="ms-results" class="chip-list mt-3" style="display:none"></div>
+
+                <div id="ms-selected-box" class="hidden mt-3" style="border:1px solid var(--border);border-radius:0.85rem;padding:0.85rem 1rem">
+                    <div class="flex items-center gap-3">
+                        <img id="ms-sel-poster" src="" alt="" style="width:2.5rem;height:3.75rem;object-fit:cover;border-radius:0.4rem;flex-shrink:0;background:var(--card)">
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-semibold truncate" id="ms-sel-title">—</div>
+                            <div class="hint" id="ms-sel-sub"></div>
                         </div>
-                        <div>
-                            <label class="s-label">Episode (optional)</label>
-                            <input id="ms-episode" type="number" min="0" placeholder="Empty = next episode"
-                                   style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
-                        </div>
-                        <p class="hint col-span-2" style="margin-top:-0.25rem">
-                            Set an <strong>episode</strong> to pile every forwarded file onto that one episode (multiple qualities).
-                            Leave it <strong>empty</strong> so each file becomes the next episode (E1, E2, E3…).
-                        </p>
                     </div>
-                    <div class="mt-3">
-                        <label class="s-label">Quality (optional)</label>
-                        <input id="ms-quality" placeholder="Auto-detected from video; fallback HD (e.g. 1080p)"
-                               style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
-                    </div>
-                    <p class="hint mt-2">
-                        <i class="fa-solid fa-circle-info"></i> Personal files carry no metadata — forward them to your
-                        <strong>manual channel only</strong>.
-                    </p>
-                </div>
 
-                <button class="btn btn-primary mt-3" onclick="startManualSession()"><i class="fa-solid fa-play"></i> Start session</button>
+                    <div id="ms-real-note" class="hidden mt-3">
+                        <p class="hint">Season, episode &amp; quality auto-parsed from forwarded files.</p>
+                        <div id="ms-real-tv-season" class="hidden mt-2">
+                            <label class="s-label">Fallback season (optional)</label>
+                            <input id="ms-real-season" type="number" min="0" placeholder="Only if files use absolute numbering"
+                                   style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:0.85rem;padding:0.58rem 0.85rem;color:var(--text);outline:none">
+                        </div>
+                    </div>
+
+                    <div id="ms-personal-fields" class="hidden mt-3">
+                        <div id="ms-tv-fields" class="hidden grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="s-label">Season <span style="color:var(--danger)">*</span></label>
+                                <input id="ms-season" type="number" min="0" placeholder="e.g. 1"
+                                       style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:0.85rem;padding:0.58rem 0.85rem;color:var(--text);outline:none">
+                            </div>
+                            <div>
+                                <label class="s-label">Episode (optional)</label>
+                                <input id="ms-episode" type="number" min="0" placeholder="Blank = auto +1"
+                                       style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:0.85rem;padding:0.58rem 0.85rem;color:var(--text);outline:none">
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <label class="s-label">Quality (optional)</label>
+                            <input id="ms-quality" placeholder="Auto or e.g. 1080p"
+                                   style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:0.85rem;padding:0.58rem 0.85rem;color:var(--text);outline:none">
+                        </div>
+                    </div>
+
+                    <button class="btn btn-primary mt-3" onclick="startManualSession()"><i class="fa-solid fa-play"></i> Start session</button>
+                </div>
             </div>
         </div>
-
-    </div>
+    </details>
 
     <!-- ══ Channel Scanner ══════════════════════════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-satellite-dish"></i> Channel Scanner</h2>
-            <span id="scan-status-pill" class="status-pill status-idle">Idle</span>
-        </div>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-satellite-dish"></i><span>Channel Scanner</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span id="scan-status-pill" class="status-pill status-idle">Idle</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Scans AUTH channels and resumes automatically; Rescan wipes existing scan state.</div>
 
-        <p class="hint mt-3 mb-4">
-            Index files from your AUTH channels. Scans resume automatically; use Rescan to re-index from scratch.
-        </p>
-
-        <label class="s-label">Select channels</label>
-        <div class="chip-list" id="channel-list">
-            <div class="hint" id="channels-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading channels…</div>
-        </div>
-
-        <div class="flex items-center gap-2 mt-3">
-            <button class="btn btn-ghost" type="button" onclick="selectAllChannels(true)"><i class="fa-solid fa-check-double"></i> Select all</button>
-            <button class="btn btn-ghost" type="button" onclick="selectAllChannels(false)"><i class="fa-solid fa-xmark"></i> Clear</button>
-        </div>
-
-        <hr class="divider">
-
-        <!-- live progress -->
-        <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
-            <div class="text-sm font-semibold" id="scan-current">No scan running</div>
-            <div class="text-sm" style="color:var(--text-sec)">
-                <i class="fa-regular fa-clock"></i> <span id="scan-elapsed">0s</span>
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <label class="s-label" style="margin:0">Channels</label>
+                <div class="flex items-center gap-1.5">
+                    <button class="btn btn-ghost" style="padding:.35rem .7rem;font-size:.76rem" type="button" onclick="selectAllChannels(true)">All</button>
+                    <button class="btn btn-ghost" style="padding:.35rem .7rem;font-size:.76rem" type="button" onclick="selectAllChannels(false)">Clear</button>
+                </div>
             </div>
-        </div>
-        <div class="progress-track mb-4">
-            <div class="progress-fill" id="scan-bar"></div>
-        </div>
+            <div class="chip-list" id="channel-list">
+                <div class="hint" id="channels-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading…</div>
+            </div>
 
-        <div class="stat-grid mb-4">
-            <div class="stat-box"><div class="v" id="sc-processed">0</div><div class="l">Processed</div></div>
-            <div class="stat-box"><div class="v" style="color:var(--ok)" id="sc-indexed">0</div><div class="l">Indexed</div></div>
-            <div class="stat-box"><div class="v" id="sc-dup">0</div><div class="l">Skipped (dup)</div></div>
-            <div class="stat-box"><div class="v" id="sc-meta">0</div><div class="l">Skipped (meta)</div></div>
-            <div class="stat-box"><div class="v" id="sc-nonvid">0</div><div class="l">Non-video</div></div>
-            <div class="stat-box"><div class="v" style="color:var(--info)" id="sc-sub-added">0</div><div class="l">Subtitles added</div></div>
-            <div class="stat-box"><div class="v" id="sc-sub-skipped">0</div><div class="l">Subtitles skipped</div></div>
-            <div class="stat-box"><div class="v" style="color:var(--danger)" id="sc-errors">0</div><div class="l">Errors</div></div>
-        </div>
+            <hr class="divider">
 
-        <div class="flex items-center gap-2 flex-wrap">
-            <button class="btn btn-primary" id="scan-start-btn" onclick="startScan('scan')">
-                <i class="fa-solid fa-play"></i> <span id="scan-start-label">Start Scan</span>
-            </button>
-            <button class="btn btn-warning" id="rescan-btn" onclick="confirmRescan()">
-                <i class="fa-solid fa-arrows-rotate"></i> Rescan (wipe & re-index)
-            </button>
-            <button class="btn btn-danger" id="scan-cancel-btn" onclick="cancelScan()" disabled>
-                <i class="fa-solid fa-stop"></i> Stop
-            </button>
+            <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+                <div class="text-sm font-semibold" id="scan-current">Idle</div>
+                <div class="text-xs" style="color:var(--text-sec)"><i class="fa-regular fa-clock"></i> <span id="scan-elapsed">0s</span></div>
+            </div>
+            <div class="progress-track mb-3">
+                <div class="progress-fill" id="scan-bar"></div>
+            </div>
+
+            <div class="stat-grid mb-3">
+                <div class="stat-box"><div class="v" id="sc-processed">0</div><div class="l">Processed</div></div>
+                <div class="stat-box"><div class="v" style="color:var(--ok)" id="sc-indexed">0</div><div class="l">Indexed</div></div>
+                <div class="stat-box"><div class="v" id="sc-dup">0</div><div class="l">Dup skip</div></div>
+                <div class="stat-box"><div class="v" id="sc-meta">0</div><div class="l">Meta skip</div></div>
+                <div class="stat-box"><div class="v" id="sc-nonvid">0</div><div class="l">Non-video</div></div>
+                <div class="stat-box"><div class="v" style="color:var(--info)" id="sc-sub-added">0</div><div class="l">Subs added</div></div>
+                <div class="stat-box"><div class="v" id="sc-sub-skipped">0</div><div class="l">Subs skip</div></div>
+                <div class="stat-box"><div class="v" style="color:var(--danger)" id="sc-errors">0</div><div class="l">Errors</div></div>
+            </div>
+
+            <div class="flex items-center gap-2 flex-wrap">
+                <button class="btn btn-primary" id="scan-start-btn" onclick="startScan('scan')">
+                    <i class="fa-solid fa-play"></i> <span id="scan-start-label">Scan</span>
+                </button>
+                <button class="btn btn-warning" id="rescan-btn" onclick="confirmRescan()">
+                    <i class="fa-solid fa-arrows-rotate"></i> Rescan
+                </button>
+                <button class="btn btn-danger" id="scan-cancel-btn" onclick="cancelScan()" disabled>
+                    <i class="fa-solid fa-stop"></i> Stop
+                </button>
+            </div>
+            <p class="hint mt-2" id="scan-error" style="color:var(--danger);display:none"></p>
         </div>
-        <p class="hint mt-3" id="scan-error" style="color:var(--danger);display:none"></p>
-    </div>
+    </details>
 
     <!-- ══ Bot Admin Manager ════════════════════════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-user-shield"></i> Bot Admin Manager</h2>
-            <span id="ba-status-pill" class="status-pill status-idle">Idle</span>
-        </div>
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-user-shield"></i><span>Bot Admin Manager</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span id="ba-status-pill" class="status-pill status-idle">Idle</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Promote multi-token bots to admin in your channels using your connected user session.</div>
 
-        <p class="hint mt-3 mb-4">
-            Promote your bots to admin in the channels they serve, using your session account.
-        </p>
-
-        {% if not userbot_configured or not multi_token_available %}
-        <div style="border:1px solid var(--border);background:color-mix(in srgb,var(--bg) 55%,transparent);border-radius:0.9rem;padding:1rem 1.1rem">
+            {% if not userbot_configured or not multi_token_available %}
             <p class="hint" style="margin:0">
-                <i class="fa-solid fa-circle-info"></i>
                 {% if not userbot_configured %}
-                This tool needs a connected <strong>Telegram user session</strong>. Only a user account can
-                promote bots to admin. Connect one from
-                <a href="/admin/settings" style="color:var(--primary)">Settings → Telegram User Session</a>.
+                Connect a <strong>Telegram User Session</strong> in <a href="/admin/settings" style="color:var(--primary)">Settings</a> first.
                 {% else %}
-                This tool needs <strong>more than one bot token</strong>. Add extra tokens under
-                <a href="/admin/settings" style="color:var(--primary)">Settings → Multi-Token Clients</a> to enable it.
+                Add more than one bot token under <a href="/admin/settings" style="color:var(--primary)">Settings → Multi-Token Bots</a>.
                 {% endif %}
             </p>
-        </div>
-        {% else %}
+            {% else %}
 
-        <div class="flex items-center gap-2 flex-wrap mb-3">
-            <button class="btn btn-ghost" type="button" id="ba-scan-btn" onclick="loadBotAdmin()">
-                <i class="fa-solid fa-arrows-rotate"></i> Scan
-            </button>
-            <span class="hint" style="display:flex;align-items:center;gap:0.9rem;flex-wrap:wrap">
-                <span><i class="fa-solid fa-check ba-ok"></i> Admin</span>
-                <span><i class="fa-solid fa-xmark ba-no"></i> Not in channel</span>
-                <span><span class="ba-warn">●</span> Member (not admin)</span>
-                <span><i class="fa-solid fa-lock ba-muted"></i> Can't manage</span>
-            </span>
-        </div>
-
-        <div id="ba-loading" class="hint" style="display:none"><i class="fa-solid fa-spinner fa-spin"></i> Scanning channels &amp; bots…</div>
-        <div id="ba-error" class="hint" style="color:var(--danger);display:none"></div>
-
-        <div id="ba-body" style="display:none">
-            <label class="s-label">Bots to add</label>
-            <div id="ba-bots" class="flex items-center gap-2 flex-wrap mb-4"></div>
-
-            <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
-                <label class="s-label" style="margin-bottom:0">Channels</label>
-                <div class="flex items-center gap-2">
-                    <button class="btn btn-ghost" type="button" onclick="selectAllBaChannels(true)"><i class="fa-solid fa-check-double"></i> All</button>
-                    <button class="btn btn-ghost" type="button" onclick="selectAllBaChannels(false)"><i class="fa-solid fa-xmark"></i> Clear</button>
-                </div>
-            </div>
-            <div id="ba-channels" class="ba-ch-list"></div>
-
-            <label class="chip mt-4" style="cursor:pointer">
-                <input type="checkbox" id="ba-demote-orphans">
-                <span class="min-w-0">
-                    <span class="c-name block">Also remove orphan bot-admins</span>
-                    <span class="c-id">Revoke admin from bots that are admin in a channel but are no longer in your token list (they stay as members, not banned).</span>
-                </span>
-            </label>
-
-            <div id="ba-progress" class="mt-4" style="display:none">
-                <div class="flex items-center justify-between mb-2 text-sm flex-wrap gap-2">
-                    <span class="font-semibold"><i class="fa-solid fa-user-shield"></i> Applying…</span>
-                    <span style="color:var(--text-sec)"><span id="ba-prog-done">0</span>/<span id="ba-prog-total">0</span> channels</span>
-                </div>
-                <div class="progress-track"><div class="progress-fill" id="ba-prog-bar"></div></div>
-            </div>
-
-            <div class="ba-actions flex items-center gap-2 flex-wrap mt-4">
-                <button class="btn btn-primary" id="ba-apply-btn" onclick="applyBotAdmin()">
-                    <i class="fa-solid fa-user-plus"></i> Add selected bots as admin
+            <div class="flex items-center gap-2 flex-wrap mb-3">
+                <button class="btn btn-ghost" type="button" id="ba-scan-btn" onclick="loadBotAdmin()">
+                    <i class="fa-solid fa-arrows-rotate"></i> Scan
                 </button>
+                <span class="hint" style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
+                    <span><i class="fa-solid fa-check ba-ok"></i> Admin</span>
+                    <span><i class="fa-solid fa-xmark ba-no"></i> Missing</span>
+                    <span><span class="ba-warn">●</span> Member</span>
+                    <span><i class="fa-solid fa-lock ba-muted"></i> Locked</span>
+                </span>
             </div>
 
-            <div id="ba-results" class="dead-list mt-4" style="display:none"></div>
+            <div id="ba-loading" class="hint" style="display:none"><i class="fa-solid fa-spinner fa-spin"></i> Scanning…</div>
+            <div id="ba-error" class="hint" style="color:var(--danger);display:none"></div>
+
+            <div id="ba-body" style="display:none">
+                <label class="s-label">Bots</label>
+                <div id="ba-bots" class="flex items-center gap-2 flex-wrap mb-3"></div>
+
+                <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+                    <label class="s-label" style="margin-bottom:0">Channels</label>
+                    <div class="flex items-center gap-1.5">
+                        <button class="btn btn-ghost" style="padding:.35rem .7rem;font-size:.76rem" type="button" onclick="selectAllBaChannels(true)">All</button>
+                        <button class="btn btn-ghost" style="padding:.35rem .7rem;font-size:.76rem" type="button" onclick="selectAllBaChannels(false)">Clear</button>
+                    </div>
+                </div>
+                <div id="ba-channels" class="ba-ch-list"></div>
+
+                <label class="chip mt-3" style="cursor:pointer">
+                    <input type="checkbox" id="ba-demote-orphans">
+                    <span class="c-name">Demote orphan bot-admins</span>
+                </label>
+
+                <div id="ba-progress" class="mt-3" style="display:none">
+                    <div class="flex items-center justify-between mb-1.5 text-sm flex-wrap gap-2">
+                        <span class="font-semibold">Applying…</span>
+                        <span style="color:var(--text-sec)"><span id="ba-prog-done">0</span>/<span id="ba-prog-total">0</span></span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" id="ba-prog-bar"></div></div>
+                </div>
+
+                <div class="ba-actions flex items-center gap-2 flex-wrap mt-3">
+                    <button class="btn btn-primary" id="ba-apply-btn" onclick="applyBotAdmin()">
+                        <i class="fa-solid fa-user-plus"></i> Add selected as admin
+                    </button>
+                </div>
+
+                <div id="ba-results" class="dead-list mt-3" style="display:none"></div>
+            </div>
+            {% endif %}
         </div>
-        {% endif %}
-    </div>
+    </details>
 
     <!-- ══ Database Check ════════════════════════════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-stethoscope"></i> Database Check &amp; Dead Links</h2>
-            <span id="dbc-status-pill" class="status-pill status-idle">Idle</span>
-        </div>
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-stethoscope"></i><span>Dead Links &amp; DB Check</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span id="dbc-status-pill" class="status-pill status-idle">Idle</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Verifies indexed files still exist on Telegram so dead entries can be purged.</div>
 
-        <p class="hint mt-3 mb-4">
-            Verify indexed files still exist on Telegram, then purge dead entries below.
-        </p>
+            <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+                <div class="text-sm font-semibold" id="dbc-current">Idle</div>
+                <div class="text-xs" style="color:var(--text-sec)">
+                    <span id="dbc-speed">0</span>/s · <span id="dbc-elapsed">0s</span>
+                </div>
+            </div>
+            <div class="progress-track mb-3"><div class="progress-fill" id="dbc-bar"></div></div>
 
-        <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
-            <div class="text-sm font-semibold" id="dbc-current">No check running</div>
-            <div class="text-sm" style="color:var(--text-sec)">
-                <i class="fa-solid fa-gauge-high"></i> <span id="dbc-speed">0</span>/s ·
-                <i class="fa-regular fa-clock"></i> <span id="dbc-elapsed">0s</span>
+            <div class="stat-grid mb-3">
+                <div class="stat-box"><div class="v" id="dbc-checked">0</div><div class="l">Checked</div></div>
+                <div class="stat-box"><div class="v" style="color:var(--ok)" id="dbc-alive">0</div><div class="l">Alive</div></div>
+                <div class="stat-box"><div class="v" style="color:var(--danger)" id="dbc-dead">0</div><div class="l">Dead</div></div>
+                <div class="stat-box"><div class="v" id="dbc-errors">0</div><div class="l">Errors</div></div>
+                <div class="stat-box"><div class="v" id="dbc-purged">0</div><div class="l">Purged</div></div>
+            </div>
+
+            <div class="flex items-center gap-2 flex-wrap">
+                <button class="btn btn-primary" id="dbc-start-btn" onclick="startDbCheck()"><i class="fa-solid fa-play"></i> Check</button>
+                <button class="btn btn-danger" id="dbc-cancel-btn" onclick="cancelDbCheck()" disabled><i class="fa-solid fa-stop"></i> Stop</button>
+                <button class="btn btn-ghost" type="button" onclick="loadFlaggedDeadLinks()"><i class="fa-solid fa-rotate"></i> Flagged</button>
+                <button class="btn btn-danger" id="purge-btn" onclick="purgeDeadLinks()" disabled><i class="fa-solid fa-trash"></i> <span id="purge-label">Purge</span></button>
+            </div>
+
+            <div class="dead-list mt-3" id="dead-list">
+                <div class="hint">No dead links loaded.</div>
             </div>
         </div>
-        <div class="progress-track mb-4">
-            <div class="progress-fill" id="dbc-bar"></div>
-        </div>
+    </details>
 
-        <div class="stat-grid mb-4">
-            <div class="stat-box"><div class="v" id="dbc-checked">0</div><div class="l">Checked</div></div>
-            <div class="stat-box"><div class="v" style="color:var(--ok)" id="dbc-alive">0</div><div class="l">Alive</div></div>
-            <div class="stat-box"><div class="v" style="color:var(--danger)" id="dbc-dead">0</div><div class="l">Dead</div></div>
-            <div class="stat-box"><div class="v" id="dbc-errors">0</div><div class="l">Errors</div></div>
-            <div class="stat-box"><div class="v" id="dbc-purged">0</div><div class="l">Purged</div></div>
-        </div>
+    <!-- ── Duplicate check & cleanup ───────────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-clone"></i><span>Duplicate Cleanup</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span id="dup-status-pill" class="status-pill status-idle">Idle</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Finds redundant duplicate files. Deleting removes the duplicate DB entry and Telegram message.</div>
 
-        <div class="flex items-center gap-2 flex-wrap">
-            <button class="btn btn-primary" id="dbc-start-btn" onclick="startDbCheck()">
-                <i class="fa-solid fa-play"></i> Run DB Check
-            </button>
-            <button class="btn btn-danger" id="dbc-cancel-btn" onclick="cancelDbCheck()" disabled>
-                <i class="fa-solid fa-stop"></i> Stop
-            </button>
-        </div>
+            <div class="stat-grid mb-3">
+                <div class="stat-box"><div class="v" id="dup-scanned">0</div><div class="l">Scanned</div></div>
+                <div class="stat-box"><div class="v" id="dup-groups">0</div><div class="l">Groups</div></div>
+                <div class="stat-box"><div class="v" style="color:var(--warn)" id="dup-count">0</div><div class="l">Redundant</div></div>
+                <div class="stat-box"><div class="v" id="dup-purged">0</div><div class="l">Removed</div></div>
+            </div>
 
-        <hr class="divider">
+            <div class="flex items-center gap-2 flex-wrap mb-2">
+                <button class="btn btn-primary" id="dup-start-btn" onclick="startDuplicateCheck()"><i class="fa-solid fa-magnifying-glass"></i> Scan</button>
+                <button class="btn btn-danger" id="dup-cancel-btn" onclick="cancelDuplicateCheck()" disabled><i class="fa-solid fa-stop"></i> Stop</button>
+                <button class="btn btn-ghost" type="button" id="dup-selected-btn" onclick="purgeDuplicates(false)" disabled><i class="fa-solid fa-trash"></i> Selected</button>
+                <button class="btn btn-danger" type="button" id="dup-all-btn" onclick="purgeDuplicates(true)" disabled><i class="fa-solid fa-broom"></i> Delete all</button>
+            </div>
+            <div id="dup-current" class="hint mb-2">Idle</div>
 
-        <!-- Dead links -->
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <label class="s-label" style="margin-bottom:0">Dead links found</label>
-            <div class="flex items-center gap-2">
-                <button class="btn btn-ghost" type="button" onclick="loadFlaggedDeadLinks()">
-                    <i class="fa-solid fa-rotate"></i> Load flagged
-                </button>
-                <button class="btn btn-danger" id="purge-btn" onclick="purgeDeadLinks()" disabled>
-                    <i class="fa-solid fa-trash"></i> <span id="purge-label">Purge dead links</span>
-                </button>
+            <div id="dup-purge-progress" class="hidden mb-2">
+                <div class="flex items-center justify-between mb-1 text-xs flex-wrap gap-2">
+                    <span class="font-semibold" id="dup-purge-label">Removing…</span>
+                    <span style="color:var(--text-sec)">
+                        <span id="dup-purge-done">0</span>/<span id="dup-purge-total">0</span> ·
+                        <span id="dup-purge-elapsed">0s</span> · ETA <span id="dup-purge-eta">—</span>
+                    </span>
+                </div>
+                <div class="progress-track"><div class="progress-fill" id="dup-purge-bar"></div></div>
+            </div>
+
+            <div class="dead-list" id="dup-list">
+                <div class="hint">No duplicates scanned yet.</div>
             </div>
         </div>
-        <p class="hint mb-3">"Load flagged" lists links the background checker found. Purging removes them.</p>
-        <div class="dead-list" id="dead-list">
-            <div class="hint">No dead links to show yet. Run a DB Check or load flagged links.</div>
-        </div>
-    </div>
-
-    <!-- Duplicate check & cleanup -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-clone"></i> Duplicate Check &amp; Cleanup</h2>
-            <span id="dup-status-pill" class="status-pill status-idle">Idle</span>
-        </div>
-
-        <p class="hint mt-3 mb-4">
-            Find and remove streams stored more than once. Deleting also removes the Telegram file.
-        </p>
-
-        <div class="stat-grid mb-4">
-            <div class="stat-box"><div class="v" id="dup-scanned">0</div><div class="l">Scanned</div></div>
-            <div class="stat-box"><div class="v" id="dup-groups">0</div><div class="l">Groups</div></div>
-            <div class="stat-box"><div class="v" style="color:var(--warn)" id="dup-count">0</div><div class="l">Redundant</div></div>
-            <div class="stat-box"><div class="v" id="dup-purged">0</div><div class="l">Removed</div></div>
-        </div>
-
-        <div class="flex items-center gap-2 flex-wrap mb-2">
-            <button class="btn btn-primary" id="dup-start-btn" onclick="startDuplicateCheck()">
-                <i class="fa-solid fa-magnifying-glass"></i> Scan for duplicates
-            </button>
-            <button class="btn btn-danger" id="dup-cancel-btn" onclick="cancelDuplicateCheck()" disabled>
-                <i class="fa-solid fa-stop"></i> Stop
-            </button>
-        </div>
-        <div id="dup-current" class="text-sm mb-2" style="color:var(--text-sec)">No scan running</div>
-
-        <div id="dup-purge-progress" class="hidden mb-2">
-            <div class="flex items-center justify-between mb-1 text-sm flex-wrap gap-2">
-                <span class="font-semibold" id="dup-purge-label"><i class="fa-solid fa-broom"></i> Removing duplicates…</span>
-                <span style="color:var(--text-sec)">
-                    <span id="dup-purge-done">0</span>/<span id="dup-purge-total">0</span> ·
-                    <i class="fa-regular fa-clock"></i> <span id="dup-purge-elapsed">0s</span> ·
-                    ETA <span id="dup-purge-eta">—</span>
-                </span>
-            </div>
-            <div class="progress-track"><div class="progress-fill" id="dup-purge-bar"></div></div>
-        </div>
-
-        <hr class="divider">
-
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <label class="s-label" style="margin-bottom:0">Duplicate groups</label>
-            <div class="flex items-center gap-2">
-                <button class="btn btn-ghost" type="button" id="dup-selected-btn" onclick="purgeDuplicates(false)" disabled>
-                    <i class="fa-solid fa-trash"></i> Delete selected
-                </button>
-                <button class="btn btn-danger" type="button" id="dup-all-btn" onclick="purgeDuplicates(true)" disabled>
-                    <i class="fa-solid fa-broom"></i> Delete all
-                </button>
-            </div>
-        </div>
-        <p class="hint mb-3">Pick copies to delete, or "Delete all" to keep only the newest of each group.</p>
-        <div class="dead-list" id="dup-list">
-            <div class="hint">No duplicates to show yet. Run a scan above.</div>
-        </div>
-    </div>
+    </details>
 
 </div>
 

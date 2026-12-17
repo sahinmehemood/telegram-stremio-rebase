@@ -204,13 +204,54 @@ button:disabled { cursor: not-allowed; opacity: .5; }
     color: var(--text-sec);
 }
 
-.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 2rem; }
+.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: .85rem; margin-bottom: 1.75rem; }
 .page-head > div:first-child { min-width: 0; }
-.page-title { font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -.02em; }
-.page-sub { margin-top: .3rem; color: var(--text-sec); font-size: .92rem; }
+.page-title { font-size: 26px; font-weight: 600; line-height: 1.15; letter-spacing: -.02em; }
+.page-sub { margin-top: .25rem; color: var(--text-sec); font-size: .88rem; }
 .page-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-@media (min-width: 640px) { .page-title { font-size: 30px; } }
+@media (min-width: 640px) { .page-title { font-size: 30px; } .page-head { margin-bottom: 2rem; } }
+@media (max-width: 639.98px) { .page-head { margin-bottom: 1.25rem; } }
 .section-label { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: 0 .25rem .65rem; font-size: .72rem; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--text-sec); }
+
+/* ── Shared compact accordion & tap-for-help primitives ───────────────────── */
+.fold-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.fold-card > summary.fold-head {
+    display: flex; align-items: center; justify-content: space-between; gap: .65rem;
+    padding: 1.05rem 1.25rem; cursor: pointer; list-style: none; user-select: none;
+    transition: background-color .15s var(--ease);
+}
+.fold-card > summary.fold-head::-webkit-details-marker { display: none; }
+.fold-card > summary.fold-head:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.fold-title { display: flex; align-items: center; gap: .55rem; min-width: 0; font-size: 1rem; font-weight: 600; color: var(--text); letter-spacing: -.015em; }
+.fold-title > i { color: var(--primary); font-size: .92rem; flex-shrink: 0; }
+.fold-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold-meta { display: inline-flex; align-items: center; gap: .5rem; flex-shrink: 0; }
+.fold-pill {
+    font-size: .7rem; font-weight: 600; letter-spacing: .03em; padding: .18rem .58rem;
+    border-radius: 9999px; border: 1px solid var(--border); color: var(--text-sec); background: var(--bg); white-space: nowrap;
+}
+.fold-pill.on { border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
+.fold-pill.warn { border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+.fold-chev { font-size: .75rem; color: var(--text-sec); transition: transform .22s var(--ease); }
+.fold-card[open] > summary.fold-head .fold-chev { transform: rotate(180deg); }
+.fold-body { padding: 0 1.25rem 1.25rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+@media (max-width: 640px) {
+    .fold-card > summary.fold-head { padding: .95rem 1rem; }
+    .fold-body { padding: 0 1rem 1rem; padding-top: .9rem; }
+}
+.tip-btn {
+    display: inline-grid; place-items: center; width: 1.35rem; height: 1.35rem; flex-shrink: 0;
+    border-radius: 9999px; border: 1px solid var(--border); background: var(--bg);
+    color: var(--text-sec); font-size: .72rem; font-weight: 600; cursor: pointer;
+    transition: border-color .15s, color .15s, background-color .15s;
+}
+.tip-btn:hover, .tip-btn[aria-expanded="true"] { border-color: var(--primary); color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.tip-box {
+    font-size: .79rem; line-height: 1.45; color: var(--text-sec);
+    background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: .65rem .85rem; margin-bottom: .85rem;
+}
+.tip-box[hidden] { display: none; }
 
 .seg { display: inline-flex; padding: 4px; gap: 2px; border-radius: 9999px; background: var(--card); border: 1px solid var(--border); }
 .seg > a, .seg > button { display: inline-flex; align-items: center; gap: .45rem; padding: .45rem .95rem; border-radius: 9999px; font-size: .88rem; color: var(--text-sec); text-decoration: none; white-space: nowrap; transition: background-color .2s var(--ease), color .2s var(--ease); }
@@ -577,7 +618,7 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
 {% endif %}
 
 <div class="shell">
-    <main class="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 {{ 'pt-5 md:pt-10 pb-32 md:pb-14' if current_user else 'py-8' }} page-in">
+    <main class="w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-10 {{ 'pt-4 md:pt-10 pb-36 md:pb-14' if current_user else 'py-8' }} page-in">
         {% if current_user %}
         <div id="update-banner" hidden>
             <span class="grid place-items-center w-9 h-9 shrink-0 rounded-full bg-primary text-on-primary"><i class="fa-solid fa-arrow-up text-sm"></i></span>
@@ -621,6 +662,15 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#039;');
+}
+
+function toggleTip(btn, targetId) {
+    const scope = btn.closest('.fold-card, .tool-card, .settings-card, section, main') || document;
+    const box = targetId ? document.getElementById(targetId) : scope.querySelector('.tip-box');
+    if (!box) return;
+    const next = box.hasAttribute('hidden');
+    if (next) box.removeAttribute('hidden'); else box.setAttribute('hidden', '');
+    btn.setAttribute('aria-expanded', next ? 'true' : 'false');
 }
 
 function showToast(message, type = 'info', title = '', duration = 2600) {

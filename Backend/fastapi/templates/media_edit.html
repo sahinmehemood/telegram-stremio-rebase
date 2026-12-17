@@ -312,9 +312,6 @@
         <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 mb-5 sm:mb-6">
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Rescan Metadata</h3>
-                <p class="muted mt-1 text-sm sm:text-base">
-                    Use this only when the auto-detected {{ media_type }} is mismatched. Existing Telegram files will stay safe.
-                </p>
             </div>
             <div class="flex items-center gap-2">
                 <span class="pill">IMDb / TMDb re-match</span>
@@ -365,7 +362,6 @@
         <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 mb-5 sm:mb-6">
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Custom Catalog</h3>
-                <p class="muted mt-1 text-sm sm:text-base">Add this title directly into any custom Stremio catalog.</p>
             </div>
             <a href="/catalogs" class="btn-ui btn-ghost">Manage Catalogs</a>
         </div>
@@ -382,10 +378,10 @@
             </button>
         </div>
         <div id="media-in-catalogs" class="flex flex-wrap gap-2 mt-3"></div>
-        <p id="custom-catalog-status" class="muted text-sm mt-3">Add this title to a catalog, then choose who can see it below.</p>
+        <p id="custom-catalog-status" class="muted text-xs mt-2"></p>
 
         <div class="mt-5 pt-5" style="border-top:1px solid color-mix(in srgb, var(--border) 85%, transparent)">
-            <label class="field-label">Who can see this title</label>
+            <label class="field-label">Visibility</label>
             <div class="flex flex-col sm:flex-row sm:items-center gap-3">
                 <select id="media-visibility" class="field-input" onchange="onMediaVisibilityChange()">
                     <option value="public">Everyone</option>
@@ -398,7 +394,6 @@
                 <label class="field-label">Allowed users</label>
                 <div id="media-token-picker" class="me-token-picker"></div>
             </div>
-            <p class="muted text-xs mt-3">This overrides the title's visibility in every custom catalog it belongs to.</p>
         </div>
     </div>
     {% endif %}
@@ -611,7 +606,6 @@
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Subtitles</h3>
-                <p class="muted text-sm mt-1">Attach subtitle files from a Telegram channel your bot can read.</p>
             </div>
             <button type="button" onclick="openSubtitleModal()" class="btn-ui btn-success"><i class="fa-solid fa-plus"></i> Add Subtitle</button>
         </div>
