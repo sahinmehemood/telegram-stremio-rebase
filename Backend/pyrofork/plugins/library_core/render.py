@@ -202,35 +202,6 @@ def classify_source(caption, file_name) -> str:
     return "single"
 
 
-_COMPACT_SEASON_RE = re.compile(r"(?i)\bS\d{1,2}\b")
-
-
-def _title_source_kind(name: str) -> str:
-    """Pack/range classification for a *clean library title* (the
-    render guard's input), as opposed to a post's raw caption.
-
-    classify_source's "season parsed, no episode -> pack" rule is the
-    safe reading for a post witness, but a spelled season suffix is
-    part of a library title's own name ("My Senior Brother Is Too
-    Steady 4th Season" is one series' title, and its posts are single
-    episodes). A title is a pack only on structural evidence: a
-    combined-episodes span, a season/episode list, or compact release
-    syntax (S01) that never appears in a clean title. Post-level pack
-    recognition stays with classify_source on the post's witnesses,
-    which intake runs before any rendering is requested."""
-    cls = classify_source(name, None)
-    if cls != "pack":
-        return cls
-    parsed = parse_media_name(name)
-    if isinstance(parsed.get("season"), list):
-        return "pack"
-    if parse_combined_episodes(name):
-        return "pack"
-    if _COMPACT_SEASON_RE.search(name):
-        return "pack"
-    return "single"
-
-
 def is_episode_target(caption, file_name) -> bool:
     """True only when the post is a single renderable episode/movie.
     Subtitle posts (and packs/ranges) are not episode targets."""

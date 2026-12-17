@@ -47,18 +47,21 @@ change, and never guess — if something is not verifiable, say so.
   itself, and release groups / uploader tags / promo junk never belong.
 - **No daily fix cap** — it was removed by the owner's ruling; do not
   reintroduce one.
-- A caption needs a quality token or it can never index.
+- A caption needs a quality token (supplied by the bot, or read from
+  caption/filename/video height; never silently guessed as 1080p).
 - Episode metadata in Stremio comes from the filing under the
   TMDB/IMDb ID, never from caption text.
+- `library_channels` is enforced on Library writes, and `skip_channel` /
+  `announcement_channel` / `dl_channel_id` are never write targets.
 
-## Open items (known, deliberate — not bugs you discovered)
+## Status on `Dev` (updated 2026-12-17)
 
-1. The backend still fills an episode title from local stored data
-   when the bot sends none (`episode_meta.py`). This contradicts the
-   owner's no-episode-titles rule; removing it is a small change
-   **pending the owner's explicit order** — do not just do it.
-2. The bot must be taught to send `preserve_tokens`; that is a
-   bot-side instruction, not a code change here.
+- `episode_meta.py` has been removed per the owner's order — captions
+  never carry episode titles.
+- Pre-Warm is manual and chunks-only (`/prewarm` head + tail), with
+  no TMDB/poster fetching or background auto-triggers.
+- The bot must still send `preserve_tokens` (and `quality` when missing
+  from file metadata); that is a bot-side responsibility.
 
 ## How to work on this repo
 

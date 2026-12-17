@@ -6,7 +6,6 @@ from typing import Any, Dict, List
 import Backend.pyrofork.bot as botmod
 from Backend.config import Telegram
 from Backend.helper.stream_buffer import RANGES as _BUFFER_RANGES
-from Backend.helper.prewarm import PROFILES as _PREWARM_PROFILES
 from Backend.helper.prewarm import RANGES as _PREWARM_RANGES
 from Backend.helper.passwords import hash_password
 from Backend.logger import LOGGER
@@ -81,12 +80,6 @@ _DEFAULTS: Dict[str, Any] = {
     "prewarm_enabled": False,
     "prewarm_head_mb": 24,
     "prewarm_tail_mb": 8,
-    "prewarm_profile": "smart",
-    "prewarm_mb_per_file": 256,
-    "prewarm_episodes_ahead": 1,
-    "prewarm_trigger_pct": 70,
-    "prewarm_daily_budget_mb": 2048,
-    "prewarm_only_charging": False,
     #----- DM Link pool channel (Backend/pyrofork/plugins/dl_link.py)
     "dl_channel_id": "",
     "dl_expire_days": 0,
@@ -416,31 +409,6 @@ class Settings:
     @property
     def prewarm_tail_mb(self) -> int:
         return self._prewarm_int("prewarm_tail_mb", 8)
-
-    @property
-    def prewarm_profile(self) -> str:
-        profile = str(self._d.get("prewarm_profile") or "smart").strip().lower()
-        return profile if profile in _PREWARM_PROFILES else "smart"
-
-    @property
-    def prewarm_mb_per_file(self) -> int:
-        return self._prewarm_int("prewarm_mb_per_file", 256)
-
-    @property
-    def prewarm_episodes_ahead(self) -> int:
-        return self._prewarm_int("prewarm_episodes_ahead", 1)
-
-    @property
-    def prewarm_trigger_pct(self) -> int:
-        return self._prewarm_int("prewarm_trigger_pct", 70)
-
-    @property
-    def prewarm_daily_budget_mb(self) -> int:
-        return self._prewarm_int("prewarm_daily_budget_mb", 2048)
-
-    @property
-    def prewarm_only_charging(self) -> bool:
-        return bool(self._d.get("prewarm_only_charging", False))
 
     #----- DM Link pool (Backend/pyrofork/plugins/dl_link.py)
     @property

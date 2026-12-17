@@ -27,14 +27,16 @@ actually provides, and the full history of the work.*
   streams)
 - A fresh `/dl` is required per file; links are per-file, not permanent
 - DL Channel is set on the Settings page (its own card, with an expiry
-  setting for pooled copies), and pooled files can be browsed on the
-  DL Index page
+  setting for pooled copies and Authorized User IDs for dual accounts),
+  and pooled files can be browsed in Telegram via `/dl list` or `/dllist`
 
 ### Pre-Warm (ours)
 
-- Titles are warmed before they are played — metadata, posters and first
-  chunks ready — so opening something does not start cold
-- Controlled from the Settings page
+- Manual `/prewarm` command in Telegram DM warms head + tail chunks into
+  the shared chunk cache before playback (chunks only — no TMDB/posters
+  or background auto-triggers)
+- Controlled from the Settings page (`/prewarm status` and `/prewarm
+  cancel` also available in Telegram)
 
 ### Settings page (ours — the single control surface)
 

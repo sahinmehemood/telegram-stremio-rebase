@@ -1881,13 +1881,10 @@ async def update_settings_api(payload: dict) -> dict:
     if "buffer_seek_burst" in payload:
         payload["buffer_seek_burst"] = bool(payload["buffer_seek_burst"])
 
-    #----- Pre-Warm: same strict pattern (ranges from prewarm.RANGES)
-    if "prewarm_profile" in payload:
-        if payload["prewarm_profile"] not in ("lite", "balanced", "aggressive", "smart"):
-            raise HTTPException(status_code=400, detail="prewarm_profile must be lite, balanced, aggressive or smart")
+    #----- Pre-Warm: strict int bounds from prewarm.RANGES
     from Backend.helper.prewarm import RANGES as _prewarm_ranges
 
-    for _key in ("prewarm_head_mb", "prewarm_tail_mb", "prewarm_mb_per_file", "prewarm_episodes_ahead", "prewarm_trigger_pct", "prewarm_daily_budget_mb"):
+    for _key in ("prewarm_head_mb", "prewarm_tail_mb"):
         if _key in payload:
             _v = payload[_key]
             if isinstance(_v, bool) or not isinstance(_v, int):
@@ -1896,8 +1893,6 @@ async def update_settings_api(payload: dict) -> dict:
             payload[_key] = max(_lo, min(_hi, _v))
     if "prewarm_enabled" in payload:
         payload["prewarm_enabled"] = bool(payload["prewarm_enabled"])
-    if "prewarm_only_charging" in payload:
-        payload["prewarm_only_charging"] = bool(payload["prewarm_only_charging"])
     if "approver_ids" in payload:
         if not isinstance(payload["approver_ids"], list):
             raise HTTPException(status_code=400, detail="'approver_ids' must be a list.")

@@ -175,6 +175,47 @@ def human_size(num: int) -> str:
     return f"{size:.1f} TB"
 
 
+def _user_identity(message: Message) -> tuple[int, str]:
+    user = getattr(message, "from_user", None)
+    user_id = user.id if user else message.chat.id
+    user_name = (
+        (user.first_name or user.username or f"User {user_id}")
+        if user else f"User {user_id}"
+    )
+    return user_id, user_name
+
+
+async def _require_token(message: Message):
+    user_id, user_name = _user_identity(message)
+    return await resolve_token(user_id, user_name)
+
+
+def _pool_bot_count() -> int:
+    return max(1, len(getattr(botmod, "multi_clients", None) or {}))
+
+
+def _format_pool_reply(name: str, size: int, link: str, already_pooled: bool) -> str:
+    bots = _pool_bot_count()
+    verb = "Already in" if already_pooled else "Copied to"
+    return (
+        "🔗 <b>Your stream / download link</b>\n\n"
+        f"📄 <code>{escape(name)}</code> ({human_size(size)})\n\n"
+        f"<code>{link}</code>\n\n"
+        f"{verb} your DL Channel — served by the bot pool "
+        f"({bots} bot{'s' if bots != 1 else ''}), userbot not used. "
+        "Works in browsers and players (VLC, MX Player, mpv). "
+        "Keep it private — it carries your personal token."
+    )
+
+
+def _pool_copy_error_reply(exc: Exception) -> str:
+    return (
+        "⚠️ <b>Couldn't pool this file</b>\n\n"
+        f"{escape(_copy_error_hint(exc))}\n\n"
+        "Your Userbot was <b>not</b> used — pool mode never falls back to it."
+    )
+
+
 #----- Token resolution: the same gate /start uses
 async def resolve_token(user_id: int, user_name: str):
     """The user's personal API token, or None when they may not have one."""
@@ -335,16 +376,6 @@ def _copy_error_hint(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def _offer_pooled(dl_id: int, msg_id: int, size: int) -> None:
-    """Pre-Warm trigger: a file just landed in the DL Channel."""
-    try:
-        from Backend.pyrofork.plugins.prewarm_hooks import offer_pooled
-
-        offer_pooled(dl_id, msg_id, size)
-    except Exception:
-        pass
-
-
 async def _pool_and_link(client: Client, target: Message, token: str,
                          dl_id: int):
     """Pool `target` and build its link -> {name, size, link, pooled}.
@@ -357,7 +388,6 @@ async def _pool_and_link(client: Client, target: Message, token: str,
         return None
     name, size = media
     msg_id, pooled = await _pool_copy(client, target, dl_id)
-    _offer_pooled(dl_id, msg_id, size)
     encoded = await encode_string(pool_payload(dl_id, msg_id))
     link = build_link(SettingsManager.current().base_url, token, encoded, name)
     return {"name": name, "size": size, "link": link, "pooled": pooled}
@@ -365,33 +395,20 @@ async def _pool_and_link(client: Client, target: Message, token: str,
 
 async def _send_pool_link(client: Client, message: Message, target: Message,
                           token: str, dl_id: int) -> None:
-    """Pool-mode link: copy into the DL channel, link the channel post.
-
-    Strictly pool-only: a failed copy reports why and NEVER falls back
-    to the userbot — that is the point of configuring the channel.
-    """
+    """Pool-mode link: copy into the DL channel, link the channel post."""
     if media_of(target) is None:
         return
     try:
         info = await _pool_and_link(client, target, token, dl_id)
     except Exception as e:
         await message.reply_text(
-            "⚠️ <b>Couldn't pool this file</b>\n\n"
-            f"{escape(_copy_error_hint(e))}\n\n"
-            "Your Userbot was <b>not</b> used — pool mode never falls back to it.",
+            _pool_copy_error_reply(e),
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
         return
-    bots = 1 + len(getattr(botmod, "multi_clients", None) or {})
     await message.reply_text(
-        "🔗 <b>Your stream / download link</b>\n\n"
-        f"📄 <code>{escape(info['name'])}</code> ({human_size(info['size'])})\n\n"
-        f"<code>{info['link']}</code>\n\n"
-        f"{'Already in' if info['pooled'] else 'Copied to'} your DL Channel — served by the "
-        f"bot pool ({bots} bot{'s' if bots != 1 else ''}), userbot not used. "
-        "Works in browsers and players (VLC, MX Player, mpv). "
-        "Keep it private — it carries your personal token.",
+        _format_pool_reply(info["name"], info["size"], info["link"], info["pooled"]),
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -419,11 +436,8 @@ def build_m3u(entries) -> str:
 
 
 async def _pool_auto(client: Client, message: Message, dl_id: int) -> None:
-    """Auto-link entry in pool mode: instant for singles, batched
-    for bursts (see the batch note above)."""
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
+    """Auto-link entry in pool mode: instant for singles, batched for bursts."""
+    user_id, user_name = _user_identity(message)
     token = await resolve_token(user_id, user_name)
     if token is None:
         return  # not authorised: stay silent, exactly like /start does
@@ -443,22 +457,13 @@ async def _pool_auto(client: Client, message: Message, dl_id: int) -> None:
         info = await _pool_and_link(client, message, token, dl_id)
     except Exception as e:
         await message.reply_text(
-            "⚠️ <b>Couldn't pool this file</b>\n\n"
-            f"{escape(_copy_error_hint(e))}\n\n"
-            "Your Userbot was <b>not</b> used — pool mode never falls back to it.",
+            _pool_copy_error_reply(e),
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
         return
-    bots = 1 + len(getattr(botmod, "multi_clients", None) or {})
     await message.reply_text(
-        "🔗 <b>Your stream / download link</b>\n\n"
-        f"📄 <code>{escape(info['name'])}</code> ({human_size(info['size'])})\n\n"
-        f"<code>{info['link']}</code>\n\n"
-        f"{'Already in' if info['pooled'] else 'Copied to'} your DL Channel — served by the "
-        f"bot pool ({bots} bot{'s' if bots != 1 else ''}), userbot not used. "
-        "Works in browsers and players (VLC, MX Player, mpv). "
-        "Keep it private — it carries your personal token.",
+        _format_pool_reply(info["name"], info["size"], info["link"], info["pooled"]),
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -506,31 +511,30 @@ async def _flush_batch(user_id: int) -> None:
     if not lines:
         return
     anchor = window["held"][0]
-    await anchor.reply_text(
-        "🔗 <b>Your stream / download links</b>\n\n"
-        + "\n\n".join(lines)
-        + "\n\nServed by the bot pool from your DL Channel, userbot not used. "
-          "Keep the links private — they carry your personal token.",
-        quote=True,
-        parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True,
-    )
-    if len(links) >= 2:
-        data = BytesIO(build_m3u(links).encode("utf-8"))
-        await anchor.reply_document(
-            data, file_name="dl-batch.m3u",
-            caption="🎵 One playlist with every link above — open it in VLC, MX Player or mpv.",
+    try:
+        await anchor.reply_text(
+            "🔗 <b>Your stream / download links</b>\n\n"
+            + "\n\n".join(lines)
+            + "\n\nServed by the bot pool from your DL Channel, userbot not used. "
+              "Keep the links private — they carry your personal token.",
             quote=True,
+            parse_mode=enums.ParseMode.HTML,
+            disable_web_page_preview=True,
         )
+        if len(links) >= 2:
+            data = BytesIO(build_m3u(links).encode("utf-8"))
+            await anchor.reply_document(
+                data, file_name="dl-batch.m3u",
+                caption="🎵 One playlist with every link above — open it in VLC, MX Player or mpv.",
+                quote=True,
+            )
+    except Exception as exc:
+        LOGGER.warning(f"[DL] batch reply failed for user {user_id}: {exc}")
 
 
 async def send_link(client: Client, message: Message, target: Message) -> None:
     """Reply to `message` with the /dl link for the media in `target`."""
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-
-    token = await resolve_token(user_id, user_name)
+    token = await _require_token(message)
     if token is None:
         return  # not authorised: stay silent, exactly like /start does
 
@@ -577,10 +581,7 @@ async def send_link(client: Client, message: Message, target: Message) -> None:
 
 async def _reply_channel_id(client: Client, message: Message, fwd) -> None:
     """Setup helper: a forwarded channel post reveals that channel's id."""
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-    if await resolve_token(user_id, user_name) is None:
+    if await _require_token(message) is None:
         return  # not authorised: stay silent, exactly like /dl does
     chat_id, _origin_msg_id, title = fwd
     dl_id = _dl_channel_id()
@@ -604,34 +605,20 @@ async def _reply_channel_id(client: Client, message: Message, fwd) -> None:
 
 async def _send_dl_post_link(client: Client, message: Message, dl_id: int,
                              origin_msg_id: int) -> None:
-    """Link a file forwarded FROM the DL Channel: the original post is
-    already pooled, so the link points straight at it — no copy."""
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-    token = await resolve_token(user_id, user_name)
+    """Link a file forwarded FROM the DL Channel: already pooled, no copy."""
+    token = await _require_token(message)
     if token is None:
         return  # not authorised: stay silent, exactly like /dl does
     media = media_of(message)
     if media is None:
         return
     name, size = media
-    # Remember the mapping so DMing the same file later dedupes to this post.
     await _dedupe_put(media_unique_id(message), origin_msg_id, name, size)
-    # Pre-Warm trigger: this pooled post is being linked right now.
-    _offer_pooled(dl_id, origin_msg_id, size)
     encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
     base_url = SettingsManager.current().base_url
     link = build_link(base_url, token, encoded, name)
-    bots = 1 + len(getattr(botmod, "multi_clients", None) or {})
     await message.reply_text(
-        "🔗 <b>Your stream / download link</b>\n\n"
-        f"📄 <code>{escape(name)}</code> ({human_size(size)})\n\n"
-        f"<code>{link}</code>\n\n"
-        f"Already in your DL Channel — served by the bot pool "
-        f"({bots} bot{'s' if bots != 1 else ''}), userbot not used. "
-        "Works in browsers and players (VLC, MX Player, mpv). "
-        "Keep it private — it carries your personal token.",
+        _format_pool_reply(name, size, link, already_pooled=True),
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -707,10 +694,7 @@ async def _index_docs(query=None, limit: int = 10):
 
 
 async def _dl_list(client: Client, message: Message, query: str) -> None:
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-    token = await resolve_token(user_id, user_name)
+    token = await _require_token(message)
     if token is None:
         return  # not authorised: stay silent, exactly like /start does
     dl_id = _dl_channel_id()
@@ -748,10 +732,7 @@ async def _dl_list(client: Client, message: Message, query: str) -> None:
 
 
 async def _dl_pin(client: Client, message: Message, pin: bool) -> None:
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-    if await resolve_token(user_id, user_name) is None:
+    if await _require_token(message) is None:
         return  # not authorised: stay silent, exactly like /start does
     target = message.reply_to_message
     unique = media_unique_id(target) if target is not None else None
@@ -895,10 +876,7 @@ async def _run_sweep() -> tuple[int, int]:
 
 
 async def _dl_sweep(client: Client, message: Message) -> None:
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-    if await resolve_token(user_id, user_name) is None:
+    if await _require_token(message) is None:
         return
     if _dl_channel_id() is None:
         await message.reply_text(
@@ -1081,7 +1059,7 @@ async def _check_pool_stages(client: Client, target: Message, dl_id: int, lines)
             lines.append(f"✗ Probe: {escape(type(e).__name__)}: {escape(str(e))}")
             failures.append("probe fetch")
 
-    bots = 1 + len(getattr(botmod, "multi_clients", None) or {})
+    bots = _pool_bot_count()
     lines.append(f"Pool: {bots} bot{'s' if bots != 1 else ''} serve pooled links")
     return failures, degraded, probe_ms
 
@@ -1117,11 +1095,7 @@ def _finish_check(lines, failures, degraded, probe_ms) -> str:
 
 async def run_check(client: Client, message: Message, target: Message) -> None:
     """Reply to `message` with a staged health report for `target`'s file."""
-    user = message.from_user
-    user_id = user.id if user else message.chat.id
-    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
-
-    token = await resolve_token(user_id, user_name)
+    token = await _require_token(message)
     if token is None:
         return  # not authorised: stay silent, exactly like /dl does
 
@@ -1218,48 +1192,3 @@ async def dl_check_command(client: Client, message: Message):
         await run_check(client, message, target)
     except Exception as e:
         LOGGER.warning(f"[DL] /check failed for message {target.id}: {e}")
-
-
-#----- Flood alerts (Wave 2): the buffer engine aggregates FloodWaits in
-#----- stream_buffer.FloodAlerter; this plugin registers the sender that
-#----- delivers them to the owner. The toggle is read live at send time,
-#----- so enabling/disabling in Settings needs no restart. With the
-#----- toggle off (default) the sender returns immediately.
-async def _flood_alert_sender(event) -> None:
-    try:
-        if not SettingsManager.current().flood_alert_enabled:
-            return
-        owner = getattr(Telegram, "OWNER_ID", 0) or 0
-        if not owner:
-            return
-
-        def _who(idx) -> str:
-            return f"Bot {idx + 1}" if idx >= 0 else "Userbot"
-
-        if event.get("kind") == "flood_summary":
-            clients = ", ".join(_who(c) for c in event.get("clients", [])) or "the pool"
-            text = (
-                "⚠️ <b>FloodWait summary</b>\n"
-                f"{event.get('count')} more waits in the last 10 min "
-                f"(max {event.get('max_wait_s')}s) — {clients}. "
-                "The engine is routing around them."
-            )
-        else:
-            title = str(event.get("title") or "a stream")[:60]
-            text = (
-                f"⚠️ <b>FloodWait</b> — {_who(event.get('client_index', 0))} must wait "
-                f"{event.get('wait_s')}s (while streaming {escape(title)}). "
-                "The engine shed the load to the other bots; no action needed."
-            )
-        await botmod.StreamBot.send_message(
-            owner, text, parse_mode=enums.ParseMode.HTML)
-    except Exception as e:
-        LOGGER.warning(f"[DL] flood alert send failed: {e}")
-
-
-try:
-    from Backend.helper import stream_buffer as _stream_buffer
-
-    _stream_buffer.set_flood_sender(_flood_alert_sender)
-except Exception as _e:  # pragma: no cover - registration must never break the plugin
-    LOGGER.warning(f"[DL] flood alert sender registration failed: {_e}")

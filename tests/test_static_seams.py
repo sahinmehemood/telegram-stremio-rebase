@@ -124,3 +124,6 @@ def test_startup_policy_and_library_core_seams():
     tpl = read("Backend/fastapi/routes/template_routes.py")
     assert "buffer_health" in tpl and "prewarm_health" in tpl
     assert not (ROOT / "Backend/pyrofork/plugins/library_core/episode_meta.py").exists()
+    assert "_title_source_kind" not in read("Backend/pyrofork/plugins/library_core/render.py")
+    alerts = read("Backend/pyrofork/plugins/buffer_alerts.py")
+    assert "set_flood_sender" in alerts and "flood_alert_enabled" in alerts

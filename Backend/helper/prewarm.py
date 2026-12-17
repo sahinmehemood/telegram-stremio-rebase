@@ -26,20 +26,7 @@ DEFAULT_TAIL_MB = 8
 RANGES = {
     "prewarm_head_mb": (1, 256),
     "prewarm_tail_mb": (0, 128),
-    # Kept for backwards-compatibility with saved settings docs:
-    "prewarm_mb_per_file": (16, 4096),
-    "prewarm_episodes_ahead": (1, 2),
-    "prewarm_trigger_pct": (10, 95),
-    "prewarm_daily_budget_mb": (0, 102400),
 }
-
-PROFILES: Dict[str, Dict[str, Any]] = {
-    "lite":       {"head_mb": 8,  "tail_mb": 0,  "full_next": False, "ingest_head": False},
-    "balanced":   {"head_mb": 24, "tail_mb": 8,  "full_next": False, "ingest_head": True},
-    "aggressive": {"head_mb": 48, "tail_mb": 16, "full_next": True,  "ingest_head": True},
-    "smart":      {"head_mb": 24, "tail_mb": 8,  "full_next": False, "ingest_head": True},
-}
-DEFAULT_PROFILE = "smart"
 
 
 def _as_int(value: Any, default: int) -> int:
