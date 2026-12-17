@@ -200,6 +200,39 @@ def test_global_flood_cooldown_and_cache_trim(tmp_path):
     assert (tmp_path / "manifest.json").exists() or disk.stats()["entries"] == 0
 
 
+def test_disk_tier_concurrent_puts_gets_and_clear(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    disk = sb.DiskTier(str(tmp_path), budget_bytes=256)
+    errors = []
+
+    def worker(wid: int):
+        try:
+            for i in range(40):
+                key = ("m", 1, (wid * 7 + i) % 24)
+                disk.put(key, bytes([65 + (i % 26)]) * 16)
+                got = disk.get(key)
+                if got is not None:
+                    assert len(got) == 16
+                if i % 10 == 0:
+                    disk.flush()
+                if wid == 0 and i == 25:
+                    disk.clear()
+                _ = disk.stats()
+        except Exception as exc:
+            errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(6)))
+
+    assert not errors, errors
+    st = disk.stats()
+    assert st["size_bytes"] <= 256
+    assert st["size_bytes"] == sum(meta[0] for meta in disk._index.values())
+    disk.clear()
+    assert disk.stats()["size_bytes"] == 0 and disk.stats()["entries"] == 0
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

@@ -267,6 +267,37 @@ def test_global_cooldown_skips_flooded_client_on_next_stream():
     run(main())
 
 
+def test_flood_wait_hands_off_to_ready_bot_without_sleeping():
+    import time
+
+    async def main():
+        fresh()
+        sb.get_cooldowns().clear()
+        c0 = FakeClient(DATA)
+        c1 = FakeClient(DATA)
+        orig_send = c0.session.send
+        flooded = {"done": False}
+
+        async def flood_30_once(request):
+            if not flooded["done"]:
+                flooded["done"] = True
+                raise RuntimeError("FLOOD_WAIT_30: wait of 30 seconds required")
+            return await orig_send(request)
+
+        c0.session.send = flood_30_once
+        streamer, extras = make_streamer([c0, c1])
+        started = time.monotonic()
+        out = await stream(streamer, extras, data_len_chunks=4, stream_id="handoff")
+        elapsed = time.monotonic() - started
+        await settle()
+        assert out == DATA[:4 * CHUNK]
+        assert flooded["done"] is True
+        assert elapsed < 1.0, f"should hand off immediately instead of sleeping 30s (took {elapsed:.2f}s)"
+        assert sb.get_cooldowns().is_cooling(0) is True
+        sb.get_cooldowns().clear()
+    run(main())
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

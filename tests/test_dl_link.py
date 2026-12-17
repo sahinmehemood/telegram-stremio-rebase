@@ -937,6 +937,53 @@ def test_html_escaped_in_userbot_link_and_check_and_dllist():
     run(main())
 
 
+def test_dl_sweep_batches_and_serializes_concurrent_calls():
+    import asyncio
+    import time
+
+    async def main():
+        reset()
+        now = time.time()
+        docs = []
+        for i in range(1, 621):
+            # Half old (>40d) across all batches (including past 500), half fresh
+            age = 40 * 86400 if i % 2 == 0 else 86400
+            docs.append({
+                "_id": f"ID{i}",
+                "msg_id": i,
+                "name": f"File{i}.mkv",
+                "pooled_at": now - age,
+                "pinned": False,
+                "extra_blob": "x" * 64,
+            })
+        coll = FakeColl(docs)
+        dl._dedupe_coll = lambda: coll
+        _pool_on()
+        STUBS.settings.dl_expire_days = 30
+
+        deleted_batches = []
+
+        class _SweepBot:
+            async def delete_messages(self, chat_id, msg_ids):
+                deleted_batches.append(list(msg_ids))
+                await asyncio.sleep(0.01)
+
+            async def get_messages(self, chat_id, msg_ids):
+                return [
+                    SimpleNamespace(id=mid, empty=False, document=True, video=None)
+                    for mid in msg_ids
+                ]
+
+        STUBS.botmod.StreamBot = _SweepBot()
+        # Run two sweeps concurrently — lock must serialize them cleanly
+        r1, r2 = await asyncio.gather(dl._run_sweep(), dl._run_sweep())
+        total_deleted = r1[0] + r2[0]
+        assert total_deleted == 310, f"expected 310 expired deletions, got {(r1, r2)}"
+        assert all(len(b) <= 100 for b in deleted_batches), deleted_batches
+        assert len(coll.docs) == 310
+    run(main())
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

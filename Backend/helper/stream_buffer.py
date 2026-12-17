@@ -36,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -362,6 +363,7 @@ class DiskTier:
         self._writes = 0
         self._dirty = False
         self._last_save = 0.0
+        self._lock = threading.RLock()
 
     @staticmethod
     def _name_for(key: CacheKey) -> str:
@@ -405,7 +407,8 @@ class DiskTier:
 
     def flush(self) -> None:
         """Persist any dirty manifest changes to disk."""
-        self._save(force=True)
+        with self._lock:
+            self._save(force=True)
 
     def _drop(self, name: str) -> None:
         meta = self._index.pop(name, None)
@@ -423,49 +426,53 @@ class DiskTier:
             self._drop(lru)
 
     def get(self, key: CacheKey) -> Optional[bytes]:
-        if self._budget <= 0:
-            return None
-        self._ensure_loaded()
-        name = self._name_for(key)
-        meta = self._index.get(name)
-        if meta is None:
-            return None
-        try:
-            with open(self._path(name), "rb") as fh:
-                data = fh.read()
-            if len(data) != meta[0]:
-                raise ValueError("size mismatch")
-        except Exception:
-            self._drop(name)
-            self._save()
-            return None
-        self._index[name] = (meta[0], time.time())
-        self._dirty = True
-        self._hits += 1
-        return data
+        with self._lock:
+            if self._budget <= 0:
+                return None
+            self._ensure_loaded()
+            name = self._name_for(key)
+            meta = self._index.get(name)
+            if meta is None:
+                return None
+            try:
+                with open(self._path(name), "rb") as fh:
+                    data = fh.read()
+                if len(data) != meta[0]:
+                    raise ValueError("size mismatch")
+            except Exception:
+                self._drop(name)
+                self._save()
+                return None
+            self._index[name] = (meta[0], time.time())
+            self._dirty = True
+            self._hits += 1
+            return data
 
     def put(self, key: CacheKey, data: bytes) -> None:
-        if self._budget <= 0 or not data or len(data) > self._budget:
+        if not data:
             return
-        self._ensure_loaded()
-        name = self._name_for(key)
-        try:
-            os.makedirs(self._root, exist_ok=True)
-            tmp = self._path(name + ".tmp")
-            with open(tmp, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp, self._path(name))
-        except Exception:
-            return
-        old = self._index.get(name)
-        if old is not None:
-            self._size -= old[0]
-        self._index[name] = (len(data), time.time())
-        self._size += len(data)
-        self._writes += 1
-        self._dirty = True
-        self._evict()
-        self._save()
+        with self._lock:
+            if self._budget <= 0 or len(data) > self._budget:
+                return
+            self._ensure_loaded()
+            name = self._name_for(key)
+            try:
+                os.makedirs(self._root, exist_ok=True)
+                tmp = self._path(name + ".tmp")
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp, self._path(name))
+            except Exception:
+                return
+            old = self._index.get(name)
+            if old is not None:
+                self._size -= old[0]
+            self._index[name] = (len(data), time.time())
+            self._size += len(data)
+            self._writes += 1
+            self._dirty = True
+            self._evict()
+            self._save()
 
     async def aget(self, key: CacheKey) -> Optional[bytes]:
         return await asyncio.to_thread(self.get, key)
@@ -474,25 +481,28 @@ class DiskTier:
         await asyncio.to_thread(self.put, key, data)
 
     def resize(self, budget_bytes: int) -> None:
-        self._budget = max(0, int(budget_bytes))
-        self._ensure_loaded()
-        self._evict()
-        self._save(force=True)
+        with self._lock:
+            self._budget = max(0, int(budget_bytes))
+            self._ensure_loaded()
+            self._evict()
+            self._save(force=True)
 
     def clear(self) -> None:
-        self._ensure_loaded()
-        for name in list(self._index):
-            self._drop(name)
-        self._save(force=True)
+        with self._lock:
+            self._ensure_loaded()
+            for name in list(self._index):
+                self._drop(name)
+            self._save(force=True)
 
     def stats(self) -> Dict[str, Any]:
-        return {
-            "budget_bytes": self._budget,
-            "size_bytes": self._size,
-            "entries": len(self._index),
-            "hits": self._hits,
-            "writes": self._writes,
-        }
+        with self._lock:
+            return {
+                "budget_bytes": self._budget,
+                "size_bytes": self._size,
+                "entries": len(self._index),
+                "hits": self._hits,
+                "writes": self._writes,
+            }
 
 
 class ChunkCache:

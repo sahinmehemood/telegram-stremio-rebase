@@ -188,6 +188,24 @@ class _ChunkFetcher:
     def _any_alive(self) -> bool:
         return any(not self.budget.is_shed(m.client_index) for m in self.pool)
 
+    def _has_ready_client(self) -> bool:
+        return any(
+            not self.budget.is_shed(m.client_index)
+            and not self.cooldowns.is_cooling(m.client_index)
+            for m in self.pool
+        )
+
+    def _sleep_for_cooldown(self, flood_wait: float) -> float:
+        """Sleep duration when all alive clients are cooling; 0 when another is ready."""
+        if self._has_ready_client():
+            return 0.0
+        rem = min(
+            (self.cooldowns.remaining(m.client_index)
+             for m in self.pool if not self.budget.is_shed(m.client_index)),
+            default=flood_wait,
+        )
+        return min(flood_wait, rem) if rem > 0 else flood_wait
+
     async def fetch_one(self, seq: int, abs_off: int) -> Tuple[int, Optional[bytes], str]:
         """Fetch one chunk -> (seq, bytes, status); status in ok/eof/failed."""
         position = (
@@ -205,9 +223,10 @@ class _ChunkFetcher:
 
         tries = 0
         flood_tries = 0
+        flood_limit = max(MAX_FLOOD_TRIES, len(self.pool))
         tried: set = set()
         attempt = 0
-        while tries < MAX_CHUNK_TRIES and flood_tries < MAX_FLOOD_TRIES and not self.stop_event.is_set():
+        while tries < MAX_CHUNK_TRIES and flood_tries < flood_limit and not self.stop_event.is_set():
             pos = _pick_pool_pos(
                 self.pool, self.in_flight, self.policy, self.budget,
                 self.cooldowns, self.dc_speeds, self.file_dc, tried, seq, attempt,
@@ -268,7 +287,9 @@ class _ChunkFetcher:
             finally:
                 self.in_flight[pos] -= 1
             if flood_wait:
-                await asyncio.sleep(flood_wait)
+                wait_s = self._sleep_for_cooldown(flood_wait)
+                if wait_s > 0:
+                    await asyncio.sleep(wait_s)
         sb.METRICS.incr("chunks_failed")
         return seq, None, "failed"
 

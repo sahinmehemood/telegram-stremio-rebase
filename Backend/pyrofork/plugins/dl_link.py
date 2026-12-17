@@ -779,6 +779,17 @@ def expired_msg_ids(docs, expire_days, now) -> list:
 
 
 _sweep_task = None
+_sweep_lock_pair = None
+_SWEEP_BATCH_SIZE = 500
+_ORPHAN_SCAN_CAP = 500
+
+
+def _get_sweep_lock() -> asyncio.Lock:
+    global _sweep_lock_pair
+    loop = asyncio.get_running_loop()
+    if _sweep_lock_pair is None or _sweep_lock_pair[0] is not loop:
+        _sweep_lock_pair = (loop, asyncio.Lock())
+    return _sweep_lock_pair[1]
 
 
 def _ensure_sweep() -> None:
@@ -795,58 +806,51 @@ async def _sweep_loop() -> None:
     await asyncio.sleep(300)  # first pass 5 min after first activity
     while True:
         try:
-            await _run_sweep()
+            if not _get_sweep_lock().locked():
+                await _run_sweep()
         except Exception as e:
             LOGGER.warning(f"[DL] index sweep failed: {e}")
         await asyncio.sleep(86400)
 
 
-async def _run_sweep() -> tuple[int, int]:
-    coll = _dedupe_coll()
-    dl_id = _dl_channel_id()
-    if coll is None or dl_id is None:
-        return 0, 0
-    docs = []
-    try:
-        async for doc in coll.find({}):
-            docs.append(doc)
-    except Exception:
-        return 0, 0
-    client = getattr(botmod, "StreamBot", None)
-    if client is None:
-        return 0, 0
-    days = 0
-    try:
-        days = int(getattr(SettingsManager.current(), "dl_expire_days", 0) or 0)
-    except (TypeError, ValueError):
-        days = 0
+def _slim_sweep_doc(doc: dict) -> dict:
+    return {
+        "_id": doc.get("_id"),
+        "msg_id": doc.get("msg_id"),
+        "pinned": bool(doc.get("pinned")),
+        "pooled_at": doc.get("pooled_at"),
+        "ts": doc.get("ts"),
+    }
 
+
+async def _sweep_delete_expired(
+    coll, client, dl_id: int, batch_docs: list, days: int, now: float
+) -> tuple[int, set[int]]:
+    ids = expired_msg_ids(batch_docs, days, now)
+    gone_ids: set[int] = set()
     deleted = 0
-    ids = expired_msg_ids(docs, days, time.time())
-    gone_ids = set()
-    if ids:
-        for i in range(0, len(ids), 100):
-            batch = ids[i:i + 100]
-            try:
-                await client.delete_messages(dl_id, batch)
-                gone_ids.update(batch)
-            except Exception as e:
-                LOGGER.warning(f"[DL] sweep could not delete expired posts: {e}")
-        if gone_ids:
-            for d in docs:
-                if d.get("msg_id") and int(d["msg_id"]) in gone_ids:
-                    try:
-                        await coll.delete_one({"_id": d["_id"]})
-                        deleted += 1
-                    except Exception:
-                        pass
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        try:
+            await client.delete_messages(dl_id, chunk)
+            gone_ids.update(chunk)
+        except Exception as e:
+            LOGGER.warning(f"[DL] sweep could not delete expired posts: {e}")
+    if gone_ids:
+        for d in batch_docs:
+            if d.get("msg_id") and int(d["msg_id"]) in gone_ids:
+                try:
+                    await coll.delete_one({"_id": d["_id"]})
+                    deleted += 1
+                except Exception:
+                    pass
+    return deleted, gone_ids
 
-    # Orphan pruning: check up to 500 posts in batches of 100.
+
+async def _sweep_prune_orphans(
+    coll, client, dl_id: int, check_docs: list
+) -> int:
     pruned = 0
-    check_docs = [
-        d for d in docs
-        if d.get("msg_id") and int(d["msg_id"]) not in gone_ids
-    ][:500]
     for i in range(0, len(check_docs), 100):
         chunk = check_docs[i:i + 100]
         chunk_ids = [int(d["msg_id"]) for d in chunk]
@@ -868,11 +872,72 @@ async def _run_sweep() -> tuple[int, int]:
                     pruned += 1
                 except Exception:
                     pass
-    if deleted or pruned:
-        LOGGER.info(
-            f"[DL] index sweep: deleted {deleted} expired post(s), "
-            f"pruned {pruned} orphan entr{'y' if pruned == 1 else 'ies'}")
-    return deleted, pruned
+    return pruned
+
+
+async def _sweep_batch(
+    coll, client, dl_id: int, batch_docs: list,
+    days: int, now: float, orphan_budget: int,
+) -> tuple[int, int, int]:
+    deleted, gone_ids = await _sweep_delete_expired(
+        coll, client, dl_id, batch_docs, days, now,
+    )
+    if orphan_budget <= 0:
+        return deleted, 0, 0
+    check_docs = [
+        d for d in batch_docs
+        if d.get("msg_id") and int(d["msg_id"]) not in gone_ids
+    ][:orphan_budget]
+    if not check_docs:
+        return deleted, 0, 0
+    pruned = await _sweep_prune_orphans(coll, client, dl_id, check_docs)
+    return deleted, pruned, len(check_docs)
+
+
+async def _run_sweep() -> tuple[int, int]:
+    async with _get_sweep_lock():
+        coll = _dedupe_coll()
+        dl_id = _dl_channel_id()
+        client = getattr(botmod, "StreamBot", None)
+        if coll is None or dl_id is None or client is None:
+            return 0, 0
+        days = 0
+        try:
+            days = int(getattr(SettingsManager.current(), "dl_expire_days", 0) or 0)
+        except (TypeError, ValueError):
+            days = 0
+
+        now = time.time()
+        deleted = 0
+        pruned = 0
+        orphan_budget = _ORPHAN_SCAN_CAP
+        batch: list[dict] = []
+        try:
+            async for doc in coll.find({}):
+                batch.append(_slim_sweep_doc(doc))
+                if len(batch) >= _SWEEP_BATCH_SIZE:
+                    d_cnt, p_cnt, checked = await _sweep_batch(
+                        coll, client, dl_id, batch, days, now, orphan_budget,
+                    )
+                    deleted += d_cnt
+                    pruned += p_cnt
+                    orphan_budget = max(0, orphan_budget - checked)
+                    batch.clear()
+        except Exception:
+            return 0, 0
+
+        if batch:
+            d_cnt, p_cnt, _ = await _sweep_batch(
+                coll, client, dl_id, batch, days, now, orphan_budget,
+            )
+            deleted += d_cnt
+            pruned += p_cnt
+
+        if deleted or pruned:
+            LOGGER.info(
+                f"[DL] index sweep: deleted {deleted} expired post(s), "
+                f"pruned {pruned} orphan entr{'y' if pruned == 1 else 'ies'}")
+        return deleted, pruned
 
 
 async def _dl_sweep(client: Client, message: Message) -> None:
