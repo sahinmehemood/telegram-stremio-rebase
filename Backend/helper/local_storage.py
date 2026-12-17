@@ -622,6 +622,26 @@ async def get_playlist(batch_id: str) -> Optional[dict]:
     return _MEMORY_PLAYLISTS.get(batch_id)
 
 
+async def update_playlist_messages(batch_id: str, chat_id: int, msg_ids: List[int]) -> None:
+    """Persist Telegram chunk message IDs for a batch so route toggles update every chunk."""
+    if not batch_id:
+        return
+    clean_ids = [int(m) for m in (msg_ids or []) if int(m or 0) > 0]
+    mem = _MEMORY_PLAYLISTS.get(batch_id)
+    if mem is not None:
+        mem["msg_chat_id"] = int(chat_id or 0)
+        mem["msg_ids"] = clean_ids
+    coll = _playlist_coll()
+    if coll is not None:
+        try:
+            await coll.update_one(
+                {"_id": batch_id},
+                {"$set": {"msg_chat_id": int(chat_id or 0), "msg_ids": clean_ids}},
+            )
+        except Exception as exc:
+            LOGGER.debug(f"[PLAYLIST] update_playlist_messages failed: {exc}")
+
+
 async def clear_playlists() -> int:
     count = len(_MEMORY_PLAYLISTS)
     _MEMORY_PLAYLISTS.clear()

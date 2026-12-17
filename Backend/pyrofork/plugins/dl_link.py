@@ -551,11 +551,21 @@ async def _send_batch_summary(
     messages = _chunk_blocks(header, blocks, footer)
     active_route = "lan" if force_lan else ""
     markup = _batch_markup(batch_id, route=active_route, token=token) if batch_id else None
+    sent_ids = []
     for idx, text in enumerate(messages):
         try:
-            await _reply_with_safe_markup(anchor, text, markup=(markup if idx == len(messages) - 1 else None))
+            sent = await _reply_with_safe_markup(anchor, text, markup=(markup if idx == len(messages) - 1 else None))
+            mid = getattr(sent, "id", None)
+            if mid:
+                sent_ids.append(int(mid))
         except Exception as exc:
             LOGGER.warning(f"[DL] batch chunk reply failed: {exc}")
+    if batch_id and sent_ids:
+        try:
+            from Backend.helper.local_storage import update_playlist_messages
+            await update_playlist_messages(batch_id, getattr(getattr(anchor, "chat", None), "id", 0), sent_ids)
+        except Exception:
+            pass
 
 
 async def _pool_and_link(client: Client, target: Message, token: str,

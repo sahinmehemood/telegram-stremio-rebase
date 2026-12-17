@@ -150,7 +150,7 @@ def _current_batch_states(msg: Optional[Message]) -> tuple[bool, bool]:
             cd = str(getattr(btn, "callback_data", "") or "")
             if txt.startswith("✓ Saved") or txt.startswith("✓ Queued"):
                 saved = True
-            if txt.startswith("✓ Warm") or (cd.startswith("dlact:wb:") and "Warm" in txt):
+            if txt.startswith(("✓ Warm", "⚡ On")) or (cd.startswith("dlact:wb:") and ("Warm" in txt or "On" in txt)):
                 warmed = True
     return saved, warmed
 
@@ -256,7 +256,7 @@ def build_batch_dl_markup(
         else:
             row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sb:{batch_id}"))
     if getattr(settings, "prewarm_enabled", False) and batch_id:
-        lbl = "✓ Warm" if warmed else "⚡ Warm"
+        lbl = "⚡ On" if warmed else "⚡ Warm"
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wb:{batch_id}"))
     rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None and batch_id:
@@ -1473,20 +1473,74 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             b_markup = build_batch_dl_markup(
                 batch_id, saved=cur_saved, warmed=cur_warmed, active_route=target_rt, token=token,
             )
-            try:
-                text = msgs[0]
-                await msg.edit_text(
-                    text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
-                    reply_markup=b_markup,
-                )
-            except Exception:
+
+            async def _edit_chunk(target_mid: int, chunk_text: str, chunk_mk):
+                if int(target_mid or 0) == int(getattr(msg, "id", 0) or -1):
+                    try:
+                        await msg.edit_text(
+                            chunk_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                            reply_markup=chunk_mk,
+                        )
+                    except Exception:
+                        if chunk_mk is not None:
+                            await msg.edit_text(
+                                chunk_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                                reply_markup=_strip_url_buttons(chunk_mk),
+                            )
+                    return int(target_mid or 0)
                 try:
-                    await msg.edit_text(
-                        text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
-                        reply_markup=_strip_url_buttons(b_markup),
+                    await client.edit_message_text(
+                        chat_id=msg.chat.id, message_id=int(target_mid), text=chunk_text,
+                        parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                        reply_markup=chunk_mk,
                     )
                 except Exception:
+                    if chunk_mk is not None:
+                        await client.edit_message_text(
+                            chat_id=msg.chat.id, message_id=int(target_mid), text=chunk_text,
+                            parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                            reply_markup=_strip_url_buttons(chunk_mk),
+                        )
+                return int(target_mid)
+
+            stored_ids = [int(x) for x in (doc.get("msg_ids") or []) if int(x or 0) > 0]
+            if not stored_ids:
+                # Legacy batch without tracked chunk IDs: edit the triggered message with its matching chunk
+                try:
+                    await _edit_chunk(getattr(msg, "id", 0), msgs[-1], b_markup)
+                except Exception:
                     pass
+                await cq.answer(f"Route: {target_rt.upper()}")
+                return
+
+            new_ids = []
+            for idx, chunk_text in enumerate(msgs):
+                chunk_mk = b_markup if idx == len(msgs) - 1 else None
+                if idx < len(stored_ids):
+                    try:
+                        eid = await _edit_chunk(stored_ids[idx], chunk_text, chunk_mk)
+                        if eid:
+                            new_ids.append(eid)
+                    except Exception:
+                        new_ids.append(stored_ids[idx])
+                else:
+                    try:
+                        sent = await client.send_message(
+                            chat_id=msg.chat.id, text=chunk_text,
+                            parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                            reply_markup=chunk_mk,
+                        )
+                        if getattr(sent, "id", None):
+                            new_ids.append(int(sent.id))
+                    except Exception:
+                        pass
+            if len(stored_ids) > len(msgs) and hasattr(client, "delete_messages"):
+                try:
+                    await client.delete_messages(msg.chat.id, stored_ids[len(msgs):])
+                except Exception:
+                    pass
+            if new_ids and new_ids != stored_ids:
+                await ls.update_playlist_messages(batch_id, msg.chat.id, new_ids)
             await cq.answer(f"Route: {target_rt.upper()}")
             return
 

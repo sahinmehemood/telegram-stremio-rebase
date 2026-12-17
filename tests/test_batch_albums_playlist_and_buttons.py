@@ -116,12 +116,23 @@ class _FakeClient:
         self.me = SimpleNamespace(id=999, username="testbot")
         self.copy_seq = 500
         self.album = []
+        self.msg_edits = []
+        self.messages_by_id = {}
     async def copy_message(self, chat_id, from_chat_id, message_id):
         self.copy_seq += 1
         return SimpleNamespace(id=self.copy_seq)
     async def get_media_group(self, chat_id, msg_id):
         return list(self.album)
+    async def edit_message_text(self, chat_id, message_id, text, **kw):
+        self.msg_edits.append((int(chat_id), int(message_id), text, kw))
+        m = self.messages_by_id.get(int(message_id))
+        if m is not None:
+            m.text = text
+            if "reply_markup" in kw:
+                m.reply_markup = kw["reply_markup"]
+        return m
 
+_SEQ = [1000]
 class _Msg:
     def __init__(self, mid, doc=None, reply_to=None, media_group_id=None, caption=""):
         self.id = mid
@@ -134,15 +145,18 @@ class _Msg:
         self.media_group_id = media_group_id
         self.command = None
         self.replies = []
+        self.reply_msgs = []
         self.docs = []
         self.edits = []
         self.text = ""
         self.reply_markup = None
     async def reply_text(self, text, **kw):
         self.replies.append((text, kw))
-        m = _Msg(self.id + 1000, reply_to=self.reply_to_message)
+        _SEQ[0] += 1
+        m = _Msg(_SEQ[0], reply_to=self.reply_to_message)
         m.text = text
         m.reply_markup = kw.get("reply_markup")
+        self.reply_msgs.append(m)
         return m
     async def reply_document(self, data, **kw):
         self.docs.append((data.getvalue().decode("utf-8"), kw))
@@ -234,7 +248,7 @@ async def main():
     batch_msg.text = batch_text
     batch_msg.reply_markup = markup
 
-    # Tap ⚡ Warm (dlact:wb) -> queues all 5 episodes for Pre-Warm and flips button to ✓ Warm
+    # Tap ⚡ Warm (dlact:wb) -> queues all 5 episodes for Pre-Warm and flips button to ⚡ On
     prewarm_calls = []
     orig_enq = prewarm_hooks.enqueue_prewarm_direct
     def _fake_enq(cid, mid, nm, sz, **kw):
@@ -247,14 +261,14 @@ async def main():
         prewarm_hooks.enqueue_prewarm_direct = orig_enq
     assert len(prewarm_calls) == 5, prewarm_calls
     assert answers[-1][0] == "Queued Pre-Warm for 5 file(s)"
-    assert any(b.text == "✓ Warm" for b in batch_msg.reply_markup.inline_keyboard[0])
+    assert any(b.text == "⚡ On" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Tap ⇄ Tailnet/LAN (dlact:rb) -> updates links, compact route button (⇄ TS), & preserves ✓ Warm state!
+    # Tap ⇄ Tailnet/LAN (dlact:rb) -> updates links, compact route button (⇄ TS), & preserves ⚡ On state!
     await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{batch_id}:tailnet", batch_msg))
     assert "https://box.ts.net:8000/dl/TOK111/" in batch_msg.text
     assert "<blockquote expandable>" in batch_msg.text
     assert answers[-1][0] == "Route: TAILNET"
-    assert any(b.text == "✓ Warm" for b in batch_msg.reply_markup.inline_keyboard[0])
+    assert any(b.text == "⚡ On" for b in batch_msg.reply_markup.inline_keyboard[0])
 
     # Verify ☰ Eps + ▶ VLC URL button presence & localhost rejection
     assert any(b.text == "☰ Eps" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
@@ -338,6 +352,40 @@ async def main():
     assert any(getattr(b, "text", "") == "⇄ Tailnet" for b in edited_mk.inline_keyboard[0])
     assert any(getattr(b, "text", "") == "📌 Pinned ✓" for b in edited_mk.inline_keyboard[0])
     assert any(getattr(b, "text", "") == "▶ MX Pro" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
+
+    # Verify multi-chunk (1/2 + 2/2) batch route switch edits EVERY chunk cleanly!
+    big_anchor = _Msg(400)
+    big_entries = [
+        {
+            "name": f"Long Series Name Title For Multi Chunk Verification - S01E{ep:02d} [1080p x265 10bit].mkv",
+            "caption": "",
+            "size": 1500000000,
+            "encoded": enc_ok,
+            "chat_id": -100999000111,
+            "msg_id": 600 + ep,
+            "src_msg_id": ep,
+            "file_unique_id": f"BIG{ep}",
+            "links": [("", f"https://box.ts.net:8000/dl/TOK111/{enc_ok}/Long%20Series%20S01E{ep:02d}.mkv")],
+            "pooled": True,
+        }
+        for ep in range(1, 22)
+    ]
+    await dl_link._send_batch_summary(big_anchor, "TOK111", big_entries, "DL Channel")
+    assert len(big_anchor.reply_msgs) >= 2, len(big_anchor.reply_msgs)
+    for rm in big_anchor.reply_msgs:
+        client.messages_by_id[rm.id] = rm
+    last_chunk_msg = big_anchor.reply_msgs[-1]
+    big_ep_url = next(b.url for b in last_chunk_msg.reply_markup.inline_keyboard[0] if b.text == "☰ Eps")
+    big_bid = re.search(r"/dl/TOK111/mx-playlist/([A-Za-z0-9]+)", big_ep_url).group(1)
+    big_doc = await ls.get_playlist(big_bid)
+    assert len(big_doc.get("msg_ids") or []) == len(big_anchor.reply_msgs)
+
+    # Toggle last chunk from Tailnet -> LAN: ALL earlier chunks + last chunk must become LAN!
+    await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{big_bid}:lan", last_chunk_msg))
+    assert "http://192.168.1.50:8000/dl/TOK111/" in big_anchor.reply_msgs[0].text
+    assert "http://192.168.1.50:8000/dl/TOK111/" in last_chunk_msg.text
+    assert "Batch cont." in last_chunk_msg.text or len(big_anchor.reply_msgs) == 1
+    assert "https://box.ts.net:8000" not in big_anchor.reply_msgs[0].text
 
 asyncio.run(main())
 print("BATCH ALBUMS + M3U + INLINE CALLBACKS OK")
