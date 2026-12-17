@@ -15,9 +15,9 @@
     color: var(--text-sec);
   }
 
-  .field-label { display: block; font-size: .72rem; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; margin-bottom: .45rem; color: var(--text-sec); }
+  .field-label { display: block; font-size: .66rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; margin-bottom: .32rem; color: var(--text-sec); }
 
-  .field-input, .field-textarea { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .75rem 1rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+  .field-input, .field-textarea { width: 100%; min-width: 0; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .5rem .72rem; font-size: .85rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
 
   [data-sub-row] .sub-url { min-width: 0; }
   @media (min-width: 640px) {
@@ -29,7 +29,7 @@
     color: color-mix(in srgb, var(--text-sec) 85%, transparent);
   }
 
-  .field-input:focus, .field-textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+  .field-input:focus, .field-textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--ring); }
 
   .hero-wrap { position: relative; overflow: hidden; isolation: isolate; background: #0e0e0d; color: #f3f1ec; min-height: 280px; }
   .hero-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 25%; opacity: .7; }
@@ -64,7 +64,7 @@
 
   .quality-badge { border-radius: 9999px; padding: .2rem .65rem; font-size: .75rem; font-weight: 500; }
 
-  .btn-ui { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; border-radius: 9999px; padding: .6rem 1.1rem; font-size: .9rem; font-weight: 500; transition: background-color .18s var(--ease), border-color .18s var(--ease), transform .12s var(--ease), filter .18s var(--ease); border: 1px solid transparent; white-space: nowrap; }
+  .btn-ui { display: inline-flex; align-items: center; justify-content: center; gap: .42rem; border-radius: 9999px; padding: .46rem .92rem; font-size: .82rem; font-weight: 500; transition: background-color .18s var(--ease), border-color .18s var(--ease), transform .12s var(--ease), filter .18s var(--ease); border: 1px solid transparent; white-space: nowrap; }
 
   .btn-ui:active { transform: scale(.97); }
 
@@ -104,9 +104,9 @@
     overflow-wrap: anywhere;
   }
 
-  .file-list { display: flex; flex-direction: column; gap: .5rem; }
-  .file-row { display: flex; align-items: center; gap: .85rem; padding: .7rem .75rem .7rem .85rem; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); min-width: 0; transition: border-color .15s var(--ease); }
-  .file-row:hover { border-color: var(--hairline-strong); }
+  .file-list { display: flex; flex-direction: column; gap: .4rem; }
+  .file-row { display: flex; align-items: center; gap: .75rem; padding: .58rem .7rem .58rem .78rem; border-radius: var(--radius-sm); background: var(--bg); border: 0; min-width: 0; }
+  .file-row:hover { background: var(--surface); }
   .file-main { min-width: 0; flex: 1; }
   .file-name { font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .file-sub { font-size: .78rem; color: var(--text-sec); }
@@ -215,11 +215,11 @@
     .st-actions .btn-ui { flex: 1; }
   }
 
-  .edit-tabs { position: sticky; top: .75rem; z-index: 20; display: flex; gap: 2px; overflow-x: auto; padding: 4px; margin-bottom: 1.5rem; border-radius: 9999px; scrollbar-width: none; background: var(--card); border: 1px solid var(--border); }
+  .edit-tabs { position: sticky; top: .75rem; z-index: 20; display: flex; gap: 2px; overflow-x: auto; padding: 3px; margin-bottom: .9rem; border-radius: 9999px; scrollbar-width: none; background: var(--card); border: 1px solid var(--border); }
 
   .edit-tabs::-webkit-scrollbar { display: none; }
 
-  .edit-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: .45rem; white-space: nowrap; padding: .55rem 1rem; border-radius: 9999px; font-size: .9rem; font-weight: 500; color: var(--text-sec); border: 0; background: transparent; cursor: pointer; transition: color .18s var(--ease), background-color .2s var(--ease); }
+  .edit-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; white-space: nowrap; padding: .44rem .85rem; border-radius: 9999px; font-size: .82rem; font-weight: 500; color: var(--text-sec); border: 0; background: transparent; cursor: pointer; transition: color .18s var(--ease), background-color .2s var(--ease); }
 
   .edit-tab:hover { color: var(--text); }
 
@@ -308,7 +308,7 @@
     {% endif %}
 
     {% if media_details %}
-    <div class="glass-card edit-panel hidden rounded-3xl p-5 sm:p-6 lg:p-8 mb-6 sm:mb-8" data-panel="rescan">
+    <div class="glass-card edit-panel hidden p-4 sm:p-5 mb-4" data-panel="rescan">
         <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 mb-5 sm:mb-6">
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Rescan Metadata</h3>
@@ -358,7 +358,7 @@
 
 
     {% if media_details %}
-    <div class="glass-card edit-panel hidden rounded-3xl p-5 sm:p-6 lg:p-8 mb-6 sm:mb-8" data-panel="catalog">
+    <div class="glass-card edit-panel hidden p-4 sm:p-5 mb-4" data-panel="catalog">
         <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 mb-5 sm:mb-6">
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Custom Catalog</h3>
@@ -410,7 +410,7 @@
         .me-chip-empty { color: var(--text-sec); background: color-mix(in srgb, var(--bg) 70%, transparent); }
     </style>
 
-    <div class="glass-card edit-panel rounded-3xl p-5 sm:p-6 lg:p-8 mb-6 sm:mb-8" data-panel="details">
+    <div class="glass-card edit-panel p-4 sm:p-5 mb-4" data-panel="details">
         <div class="flex items-center justify-between gap-3 mb-5 sm:mb-6">
             <h3 class="section-title text-xl sm:text-2xl">Edit Details</h3>
         </div>
@@ -482,7 +482,7 @@
     </div>
 
     {% if media_details %}
-    <div class="glass-card edit-panel hidden rounded-3xl p-5 sm:p-6" data-panel="content">
+    <div class="glass-card edit-panel hidden p-4 sm:p-5" data-panel="content">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div class="min-w-0">
                 <h3 class="section-title text-lg">{{ 'Files' if media_type == 'movie' else 'Episodes' }}</h3>
@@ -602,7 +602,7 @@
         {% endif %}
     </div>
 
-    <div class="glass-card edit-panel hidden rounded-3xl p-5 sm:p-6 lg:p-8" data-panel="subtitles">
+    <div class="glass-card edit-panel hidden p-4 sm:p-5" data-panel="subtitles">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Subtitles</h3>
@@ -671,14 +671,14 @@
 
 <style>
     #add-stream-modal .as-input {
-        width: 100%; border-radius: 0.85rem;
-        border: 1px solid color-mix(in srgb, var(--border) 95%, transparent);
-        background: color-mix(in srgb, var(--bg) 78%, transparent);
-        color: var(--text); padding: 0.7rem 0.9rem; font-size: 0.9rem; outline: none;
+        width: 100%; border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text); padding: 0.5rem 0.72rem; font-size: 0.85rem; outline: none;
     }
-    #add-stream-modal .as-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent); }
-    #add-stream-modal .as-label { display:block; font-size:0.72rem; font-weight: 600; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-sec); margin-bottom:0.35rem; }
-    #add-stream-modal .as-btn { display:inline-flex; align-items:center; justify-content:center; gap:0.4rem; border-radius:0.85rem; padding:0.7rem 1.1rem; font-weight: 600; font-size:0.88rem; border:1px solid transparent; cursor:pointer; white-space:nowrap; transition:filter .15s ease; }
+    #add-stream-modal .as-input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--ring); }
+    #add-stream-modal .as-label { display:block; font-size:0.66rem; font-weight: 600; text-transform:uppercase; letter-spacing:0.07em; color:var(--text-sec); margin-bottom:0.32rem; }
+    #add-stream-modal .as-btn { display:inline-flex; align-items:center; justify-content:center; gap:0.4rem; border-radius:9999px; padding:0.46rem 0.92rem; font-weight: 500; font-size:0.82rem; border:1px solid transparent; cursor:pointer; white-space:nowrap; transition:filter .15s ease; }
     #add-stream-modal .as-btn:hover { filter: brightness(1.06); }
     #add-stream-modal .as-btn-ghost { background: color-mix(in srgb, var(--bg) 74%, transparent); color: var(--text); border-color: color-mix(in srgb, var(--border) 95%, transparent); }
     #add-stream-modal .as-btn-success { background: var(--ok); color:#fff; }

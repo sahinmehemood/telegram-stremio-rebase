@@ -4,43 +4,33 @@
 
 {% block content %}
 <style>
-  .glass-card { background: var(--card); border: 1px solid var(--border); }
-  .glass-card-soft { background: var(--bg); border: 1px solid var(--border); }
   .section-title { color: var(--text); font-weight: 600; letter-spacing: -0.01em; }
   .muted { color: var(--text-sec); }
-  .pill { display: inline-flex; align-items: center; gap: .4rem; padding: .2rem .65rem; border-radius: 9999px; font-size: .75rem; font-weight: 500; border: 1px solid var(--border); color: var(--text-sec); white-space: nowrap; }
-  .metric-icon { width: 2.5rem; height: 2.5rem; border-radius: 9999px; display: grid; place-items: center; flex-shrink: 0; background: var(--card-high); color: var(--primary); }
-  .btn-ui { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; border-radius: 9999px; padding: .55rem 1.05rem; font-size: .88rem; font-weight: 500; border: 1px solid transparent; white-space: nowrap; transition: background-color .18s var(--ease), border-color .18s var(--ease), transform .12s var(--ease); }
-  .btn-ui:active { transform: scale(.97); }
-  .btn-ui.btn-danger { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
-  .btn-ui.btn-primary { background: var(--primary); color: var(--on-primary); }
-  .btn-ui.btn-ghost { background: transparent; color: var(--text); border-color: var(--border); }
-  .btn-ui.btn-ghost:hover { background: var(--card-high); }
-  .workload-row, .table-row-card { background: var(--bg); border: 1px solid var(--border); }
-  .status-badge { display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .6rem; border-radius: 9999px; font-size: .72rem; font-weight: 500; white-space: nowrap; }
-  .status-good { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
-  .status-warn { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
-  .status-bad { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
   .table-shell { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .table-scroll { overflow: auto; max-height: 62vh; }
-  .table-ui { width: 100%; min-width: 880px; border-collapse: separate; border-spacing: 0; font-size: .88rem; }
-  .table-ui thead th { position: sticky; top: 0; z-index: 2; padding: .75rem 1rem; text-align: left; font-size: .72rem; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--text-sec); background: var(--card); border-bottom: 1px solid var(--border); }
-  .table-ui tbody td { padding: .8rem 1rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .table-ui { width: 100%; min-width: 880px; border-collapse: separate; border-spacing: 0; font-size: .85rem; }
+  .table-ui thead th { position: sticky; top: 0; z-index: 2; padding: .65rem .9rem; text-align: left; font-size: .68rem; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--text-sec); background: var(--card); border-bottom: 1px solid var(--border); }
+  .table-ui tbody td { padding: .72rem .9rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
   .table-ui tbody tr:last-child td { border-bottom: 0; }
   .table-ui tbody tr:hover td { background: var(--surface); }
   .stream-id { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
   .title-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .empty-state { color: var(--text-sec); text-align: center; padding: 2rem 1rem; font-size: .9rem; }
+  .empty-state { color: var(--text-sec); text-align: center; padding: 1.5rem 1rem; font-size: .84rem; }
   .mobile-list { display: none; }
-  .mobile-card { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; min-width: 0; }
-  .mobile-kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: .4rem .75rem; font-size: .85rem; }
+  .mobile-card { background: var(--bg); border: 0; border-radius: var(--radius-sm); padding: .85rem .95rem; min-width: 0; }
+  .mobile-kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: .32rem .65rem; font-size: .82rem; }
   .mobile-kv > * { min-width: 0; overflow-wrap: anywhere; }
   .mobile-kv .key { color: var(--text-sec); }
-  .bot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
-  .bot-card { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .85rem; min-width: 0; }
-  .bot-stat-num { font-size: 1.1rem; font-weight: 600; line-height: 1.1; }
-  .bot-stat-label { font-size: .7rem; color: var(--text-sec); margin-top: .15rem; }
-  .analytics-mobile-card { padding: .85rem; border-radius: var(--radius-sm); }
+  .bot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+  .bot-card { background: var(--bg); border: 0; border-radius: var(--radius-sm); padding: .75rem; min-width: 0; }
+  .bot-stat-num { font-size: 1rem; font-weight: 600; line-height: 1.1; }
+  .bot-stat-label { font-size: .68rem; color: var(--text-sec); margin-top: .15rem; }
+  .analytics-mobile-card { padding: .8rem .9rem; border-radius: var(--radius-sm); border: 0; background: var(--bg); }
+  .workload-row, .table-row-card { background: var(--bg); border: 0; }
+  .status-badge { display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .55rem; border-radius: 9999px; font-size: .7rem; font-weight: 500; white-space: nowrap; }
+  .status-good { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+  .status-warn { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
+  .status-bad { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
   .scroll-cap { max-height: 62vh; overflow-y: auto; }
   .loading-dot { display: inline-block; width: .45rem; height: .45rem; border-radius: 9999px; background: var(--ok); animation: pulseDot 1.6s infinite ease-in-out; }
   @keyframes pulseDot { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
@@ -48,56 +38,59 @@
   @media (min-width: 1024px) { .bot-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   @media (max-width: 767.98px) {
     .desktop-table { display: none; }
-    .mobile-list { display: grid; gap: .75rem; }
+    .mobile-list { display: grid; gap: .55rem; }
   }
 </style>
 
-<div class="text-text">
+<div class="text-text space-y-2.5">
     <header class="page-head">
         <div>
             <h1 class="page-title">Admin</h1>
-            <p class="page-sub">System health, stream analytics and dead links</p>
+            <p class="page-sub">Health, insights &amp; cleanup</p>
         </div>
         <div class="page-actions">
-            <button onclick="clearAnalytics()" class="btn-ui btn-ghost"><i class="fa-solid fa-chart-line"></i> Clear analytics</button>
-            <button onclick="clearCache()" class="btn-ui btn-danger"><i class="fa-solid fa-trash-can"></i> Clear file cache</button>
+            <button onclick="clearAnalytics()" class="btn-ghost btn-sm"><i class="fa-solid fa-chart-line"></i> Clear analytics</button>
+            <button onclick="clearCache()" class="btn-danger btn-sm"><i class="fa-solid fa-trash-can"></i> Clear file cache</button>
         </div>
     </header>
 
-    <div class="glass-card rounded-3xl p-5 mb-8" id="stats-container">
-        <div class="grid grid-cols-2 gap-6">
-            <div class="flex items-center gap-3 min-w-0">
-                <span class="metric-icon"><i class="fa-solid fa-memory"></i></span>
-                <div class="min-w-0"><p class="text-xl font-semibold tabular" id="stat-cache-size">-</p><p class="text-sm muted truncate">Cached file IDs</p></div>
-            </div>
-            <div class="flex items-center gap-3 min-w-0">
-                <span class="metric-icon"><i class="fa-solid fa-robot"></i></span>
-                <div class="min-w-0"><p class="text-xl font-semibold tabular" id="stat-bot-count">-</p><p class="text-sm muted truncate">Connected bots</p></div>
-            </div>
+    <div class="stat-grid" id="stats-container" style="grid-template-columns:1fr 1fr">
+        <div class="stat-box flex items-center gap-3">
+            <i class="fa-solid fa-memory text-primary"></i>
+            <div class="min-w-0"><div class="v" id="stat-cache-size">-</div><div class="l">Cached file IDs</div></div>
+        </div>
+        <div class="stat-box flex items-center gap-3">
+            <i class="fa-solid fa-robot text-primary"></i>
+            <div class="min-w-0"><div class="v" id="stat-bot-count">-</div><div class="l">Connected bots</div></div>
         </div>
     </div>
 
-    <div class="glass-card rounded-3xl overflow-hidden mb-8">
-        <div class="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
-            <div>
-                <h2 class="section-title text-lg">Health &amp; Diagnostics</h2>
-            </div>
-            <div class="flex items-center gap-2">
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-heart-pulse"></i><span>Health &amp; Diagnostics</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
                 <span id="hz-overall-badge" class="hz-badge s-warning">checking…</span>
-                <button onclick="fetchHealthReport(true)" class="btn-ui btn-ghost"><i class="fa-solid fa-stethoscope"></i> Recheck</button>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Database reachability, TMDB API, base URL, and live per-bot workload / speed.</div>
+            <div class="flex justify-end mb-2.5">
+                <button onclick="fetchHealthReport(true)" class="btn-ghost btn-sm"><i class="fa-solid fa-stethoscope"></i> Recheck</button>
             </div>
-        </div>
-
-        <div class="p-4 sm:p-5">
-            <div id="hz-infra" class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+            <div id="hz-infra" class="grid grid-cols-1 md:grid-cols-3 gap-2.5 mb-4">
                 <div class="empty-state">Running checks…</div>
             </div>
-            <h3 class="hz-subhead"><i class="fa-solid fa-robot"></i> Telegram Clients <span class="pill" style="margin-left:.35rem"><span class="loading-dot"></span> live</span></h3>
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="s-label" style="margin:0"><i class="fa-solid fa-robot mr-1"></i> Telegram Clients</span>
+                <span class="fold-pill"><span class="loading-dot mr-1"></span>live</span>
+            </div>
             <div id="stat-workloads">
                 <div class="empty-state">Loading bot data...</div>
             </div>
         </div>
-    </div>
+    </details>
 
     <style>
       .hz-badge { padding: 0.15rem 0.6rem; border-radius: 999px; font-size: 0.72rem; font-weight: 500; white-space: nowrap; }
@@ -135,37 +128,40 @@
       .ins-empty { color: var(--text-sec); font-size: 0.82rem; }
     </style>
 
-    <div class="glass-card rounded-3xl overflow-hidden mb-8">
-        <div class="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
-            <div>
-                <h2 class="section-title text-lg">Streaming Insights</h2>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-chart-simple"></i><span>Streaming Insights</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill">14d window</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Aggregated plays, bandwidth, average speed, top titles and viewers across recent activity.</div>
+            <div class="stat-grid mb-3">
+                <div class="stat-box"><div class="v" id="ins-total-streams">—</div><div class="l">Total Streams</div></div>
+                <div class="stat-box"><div class="v" id="ins-total-data">—</div><div class="l">Transferred</div></div>
+                <div class="stat-box"><div class="v" id="ins-avg-speed">—</div><div class="l">Avg Speed</div></div>
+                <div class="stat-box"><div class="v" id="ins-active-users">—</div><div class="l">Viewers</div></div>
             </div>
-            <span class="pill">Overview</span>
-        </div>
-        <div class="p-4 sm:p-5">
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
-                <div class="ins-stat"><div class="ins-v" id="ins-total-streams">—</div><div class="ins-l">Total Streams</div></div>
-                <div class="ins-stat"><div class="ins-v" id="ins-total-data">—</div><div class="ins-l">Data Transferred</div></div>
-                <div class="ins-stat"><div class="ins-v" id="ins-avg-speed">—</div><div class="ins-l">Avg Speed</div></div>
-                <div class="ins-stat"><div class="ins-v" id="ins-active-users">—</div><div class="ins-l">Active Viewers</div></div>
-            </div>
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
                 <div class="ins-col"><h3 class="ins-h"><i class="fa-solid fa-fire text-primary mr-2"></i>Top titles</h3><div id="ins-top-titles" class="ins-list"></div></div>
                 <div class="ins-col"><h3 class="ins-h"><i class="fa-solid fa-user text-primary mr-2"></i>Top viewers</h3><div id="ins-top-users" class="ins-list"></div></div>
                 <div class="ins-col"><h3 class="ins-h"><i class="fa-solid fa-calendar-days text-primary mr-2"></i>Last 14 days</h3><div id="ins-per-day" class="ins-list"></div></div>
             </div>
         </div>
-    </div>
+    </details>
 
-    <div class="glass-card rounded-3xl overflow-hidden mb-8">
-        <div class="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
-            <div>
-                <h2 class="section-title text-lg">Recent Stream Analytics</h2>
-            </div>
-            <span class="pill">Recent activity</span>
-        </div>
-
-        <div class="p-4 sm:p-5">
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-list-ul"></i><span>Recent Stream Analytics</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill" id="analytics-count-pill">Recent</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
             <div class="desktop-table table-shell">
                 <div class="table-scroll">
                     <table class="table-ui">
@@ -198,17 +194,17 @@
                 </div>
             </div>
         </div>
-    </div>
+    </details>
 
-    <div class="glass-card rounded-3xl overflow-hidden">
-        <div class="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
-            <div>
-                <h2 class="section-title text-lg">Flagged Dead Links</h2>
-            </div>
-            <span class="pill">Database cleanup</span>
-        </div>
-
-        <div class="p-4 sm:p-5">
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-link-slash"></i><span>Flagged Dead Links</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill" id="dead-count-pill">Cleanup</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
             <div class="desktop-table table-shell">
                 <div class="table-scroll">
                     <table class="table-ui">
@@ -238,7 +234,7 @@
                 </div>
             </div>
         </div>
-    </div>
+    </details>
 </div>
 
 <script>
@@ -394,6 +390,8 @@
             const data = await res.json();
             renderInsights(data.data || {});
             const streams = data?.data?.recent || [];
+            const aPill = document.getElementById('analytics-count-pill');
+            if (aPill) aPill.textContent = streams.length ? `${streams.length} recent` : 'Empty';
 
             if (!streams.length) {
                 tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No recent streams recorded.</td></tr>';
@@ -469,6 +467,8 @@
 
             const data = await res.json();
             const links = data?.data || [];
+            const dPill = document.getElementById('dead-count-pill');
+            if (dPill) dPill.textContent = links.length ? `${links.length} flagged` : 'Clean';
 
             if (!links.length) {
                 tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No dead links found. All files are healthy!</td></tr>';
@@ -502,7 +502,7 @@
                         <td class="text-center muted text-xs">${dateAdded}</td>
                         <td class="text-center">
                             <button onclick="deleteDeadLink(${l.tmdb_id}, ${l.db_index}, '${escapeHtml(l.type)}', '${qualityIdEsc}', ${l.season || -1}, ${l.episode || -1})"
-                                    class="btn-ui btn-danger px-3 py-2 text-sm w-auto"
+                                    class="btn-danger btn-sm"
                                     title="Delete from Database">
                                 <i class="fas fa-trash"></i>
                                 Delete
@@ -528,7 +528,7 @@
                         </div>
 
                         <button onclick="deleteDeadLink(${l.tmdb_id}, ${l.db_index}, '${escapeHtml(l.type)}', '${qualityIdEsc}', ${l.season || -1}, ${l.episode || -1})"
-                                class="btn-ui btn-danger">
+                                class="btn-danger btn-sm w-full">
                             <i class="fas fa-trash"></i>
                             Delete Dead Link
                         </button>

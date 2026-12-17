@@ -8,70 +8,28 @@
   .catalog-page { --line: var(--border); --soft-bg: var(--bg); --card-bg: var(--card); }
 
   .glass-card { position: relative; background: var(--card); border: 1px solid var(--border); }
-
   .glass-card::before { content: none; }
-
   .glass-card > * { position: relative; z-index: 1; }
-
-  .hero-card {
-    min-height: 15rem;
-    display: grid;
-    place-items: stretch;
-  }
-
-  .hero-orb { width: 2.5rem; height: 2.5rem; border-radius: 9999px; display: grid; place-items: center; background: var(--card-high); color: var(--primary); }
-
   .section-title { color: var(--text); font-weight: 600; letter-spacing: -0.015em; }
-
   .muted { color: var(--text-sec); }
 
-  .field-label { display: block; font-size: .72rem; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; margin-bottom: .45rem; color: var(--text-sec); }
-
-  .field-input, .field-select { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .75rem 1rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
-
-  .field-input::placeholder { color: color-mix(in srgb, var(--text-sec) 82%, transparent); }
-
-  .field-input:focus, .field-select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
-
-  .btn-ui { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; border-radius: 9999px; padding: .6rem 1.1rem; font-size: .9rem; font-weight: 500; transition: background-color .18s var(--ease), border-color .18s var(--ease), transform .12s var(--ease), filter .18s var(--ease); border: 1px solid transparent; white-space: nowrap; }
-
-  .btn-ui:hover { }
-
+  .btn-ui { display: inline-flex; align-items: center; justify-content: center; gap: .42rem; border-radius: 9999px; padding: .46rem .92rem; font-size: .82rem; font-weight: 500; transition: background-color .18s var(--ease), border-color .18s var(--ease), transform .12s var(--ease), filter .18s var(--ease); border: 1px solid transparent; white-space: nowrap; }
   .btn-ui:active { transform: scale(.97); }
-
   .btn-primary { background: var(--primary); color: var(--on-primary); }
-
   .btn-ghost { background: transparent; color: var(--text); border-color: var(--border); }
-
   .btn-danger { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
 
-  .pill { display: inline-flex; align-items: center; gap: .4rem; padding: .2rem .65rem; border-radius: 9999px; font-size: .75rem; font-weight: 500; border: 1px solid var(--border); color: var(--text-sec); white-space: nowrap; }
+  .pill { display: inline-flex; align-items: center; gap: .35rem; padding: .14rem .52rem; border-radius: 6px; font-size: .68rem; font-weight: 500; background: var(--surface-2); color: var(--text-sec); white-space: nowrap; }
 
-  .stat-card, .catalog-card, .media-card, .empty-state { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); min-width: 0; transition: border-color .2s var(--ease), background-color .2s var(--ease); }
+  .stat-card, .catalog-card, .media-card, .empty-state { background: var(--bg); border: 1px solid transparent; border-radius: var(--radius-sm); min-width: 0; transition: border-color .2s var(--ease), background-color .2s var(--ease); }
+  .catalog-card:hover, .media-card:hover { border-color: var(--border); }
+  .catalog-card.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--bg)); }
 
-  .catalog-card:hover, .media-card:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
-
-  .catalog-card.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--bg)); }
-
-  .poster { width: 3.5rem; height: 5.25rem; object-fit: cover; border-radius: 10px; background: var(--card-high); flex-shrink: 0; }
-
-  .switch { width: 2.9rem; height: 1.65rem; border-radius: 999px; background: var(--card-high); position: relative; cursor: pointer; transition: background-color .2s var(--ease); border: 1px solid var(--border); flex-shrink: 0; }
-
-  /* Toggle row (visibility exclusive / search) */
-
-  .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; border-radius: var(--radius-sm); padding: .75rem .85rem; background: var(--bg); border: 1px solid var(--border); cursor: pointer; }
-
-  .switch::after { content: ""; width: 1.15rem; height: 1.15rem; border-radius: 999px; background: var(--text-sec); position: absolute; left: .2rem; top: .2rem; transition: transform .25s var(--spring), background-color .2s var(--ease); }
-
-  .switch-input:checked + .switch { background: var(--primary); border-color: var(--primary); }
-
-  .switch-input:checked + .switch::after { transform: translateX(1.22rem); background: var(--on-primary); }
-
-  .mini-tab { border-radius: 999px; padding: .4rem .85rem; border: 1px solid var(--border); color: var(--text-sec); background: transparent; font-weight: 500; font-size: .82rem; }
-
+  .poster { width: 3.2rem; height: 4.8rem; object-fit: cover; border-radius: 8px; background: var(--card-high); flex-shrink: 0; }
+  .mini-tab { border-radius: 999px; padding: .35rem .75rem; border: 1px solid var(--border); color: var(--text-sec); background: transparent; font-weight: 500; font-size: .78rem; }
   .mini-tab.active { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 50%, var(--border)); background: color-mix(in srgb, var(--primary) 10%, transparent); }
 
-  .skeleton { min-height: 5.5rem; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--bg) 25%, var(--card-high) 37%, var(--bg) 63%); background-size: 400% 100%; animation: shimmer 1.4s infinite ease; border: 1px solid var(--border); }
+  .skeleton { min-height: 4.5rem; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--bg) 25%, var(--card-high) 37%, var(--bg) 63%); background-size: 400% 100%; animation: shimmer 1.4s infinite ease; }
 
   @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 
@@ -164,207 +122,212 @@
   .auto-chip.on { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); background: color-mix(in srgb, var(--primary) 10%, transparent); }
   .auto-chip.on .dot { background: var(--primary); }
 
-  .order-row { display: flex; align-items: center; gap: .85rem; border-radius: var(--radius-sm); padding: .65rem .85rem; background: var(--bg); border: 1px solid var(--border); min-width: 0; }
-
-  .drag-idx { width: 1.75rem; height: 1.75rem; flex-shrink: 0; display: grid; place-items: center; border-radius: 9999px; font-weight: 500; font-size: .78rem; color: var(--text-sec); background: var(--card-high); }
-
-  .order-arrow { width: 2rem; height: 1.6rem; border-radius: 9999px; font-size: .7rem; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; transition: all .15s var(--ease); }
+  .order-row { display: flex; align-items: center; gap: .75rem; border-radius: var(--radius-sm); padding: .55rem .78rem; background: var(--bg); border: 0; min-width: 0; }
+  .drag-idx { width: 1.6rem; height: 1.6rem; flex-shrink: 0; display: grid; place-items: center; border-radius: 9999px; font-weight: 500; font-size: .74rem; color: var(--text-sec); background: var(--card-high); }
+  .order-arrow { width: 1.85rem; height: 1.5rem; border-radius: 9999px; font-size: .68rem; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; transition: all .15s var(--ease); }
   .order-arrow:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
   .order-arrow:disabled { opacity: .35; cursor: not-allowed; }
-  .fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-  .fold > summary::-webkit-details-marker { display: none; }
-  .fold > summary::after { content: "\f078"; font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: .8rem; color: var(--text-sec); transition: transform .2s var(--ease); }
-  .fold[open] > summary::after { transform: rotate(180deg); }
-  .fold[open] > summary { margin-bottom: 1rem; }
   #selected-title { scroll-margin-top: 6rem; }
-
-
 </style>
 
-<div class="catalog-page space-y-8">
-  <header class="page-head" style="margin-bottom:0">
+<div class="catalog-page space-y-2.5">
+  <header class="page-head">
     <div>
       <h1 class="page-title">Catalogs</h1>
-      <p class="page-sub">Custom and automatic sections shown in Stremio</p>
+      <p class="page-sub">Custom &amp; automatic Stremio rows</p>
     </div>
   </header>
 
-  <div class="glass-card rounded-3xl p-5 grid grid-cols-3 gap-6">
-    <div><p id="stat-total" class="text-xl font-semibold tabular">0</p><p class="muted text-sm">Catalogs</p></div>
-    <div><p id="stat-visible" class="text-xl font-semibold tabular">0</p><p class="muted text-sm">Visible</p></div>
-    <div><p id="stat-items" class="text-xl font-semibold tabular">0</p><p class="muted text-sm">Titles</p></div>
+  <div class="stat-grid" style="grid-template-columns:repeat(3,1fr)">
+    <div class="stat-box"><div id="stat-total" class="v">0</div><div class="l">Catalogs</div></div>
+    <div class="stat-box"><div id="stat-visible" class="v">0</div><div class="l">Visible</div></div>
+    <div class="stat-box"><div id="stat-items" class="v">0</div><div class="l">Titles</div></div>
   </div>
 
-  <details class="fold glass-card rounded-3xl p-5">
-    <summary>
-      <span class="flex flex-wrap items-center gap-2 min-w-0">
-        <h2 class="section-title text-lg">Auto catalogs</h2>
-        <span id="auto-sync-status" class="pill">Checking status...</span>
+  <details class="fold-card">
+    <summary class="fold-head">
+      <span class="fold-title"><i class="fa-solid fa-bolt"></i><span>Auto catalogs</span></span>
+      <span class="fold-meta">
+        <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+        <span id="auto-sync-status" class="fold-pill">Checking…</span>
+        <i class="fa-solid fa-chevron-down fold-chev"></i>
       </span>
     </summary>
-    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-      <p class="muted text-sm">Saves on toggle</p>
-      <button id="auto-sync-btn" onclick="runAutoSync()" class="btn-ui btn-primary sm:w-auto"><i class="fa-solid fa-bolt"></i> Sync</button>
-    </div>
-    <div id="auto-settings-list" class="mt-5 pt-5 border-t border-border grid grid-cols-1 lg:grid-cols-3 gap-4">
-      <div class="skeleton"></div>
-      <div class="skeleton"></div>
-      <div class="skeleton"></div>
+    <div class="fold-body">
+      <div class="tip-box" hidden>Saves automatically on toggle. Press Sync to rebuild auto-populated Stremio rows.</div>
+      <div class="flex justify-end mb-3">
+        <button id="auto-sync-btn" onclick="runAutoSync()" class="btn-ui btn-primary"><i class="fa-solid fa-bolt"></i> Sync</button>
+      </div>
+      <div id="auto-settings-list" class="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
     </div>
   </details>
 
-  <details class="fold glass-card rounded-3xl p-5">
-    <summary><h2 class="section-title text-lg">Order and hide</h2></summary>
-    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-      <p class="muted text-sm">Reorder or hide catalogs</p>
-      <button id="save-order-btn" onclick="saveCatalogOrder()" class="btn-ui btn-primary sm:w-auto hidden"><i class="fa-solid fa-floppy-disk"></i> Save order</button>
-    </div>
-    <div id="catalog-order-list" class="space-y-2">
-      <div class="skeleton"></div>
-      <div class="skeleton"></div>
+  <details class="fold-card">
+    <summary class="fold-head">
+      <span class="fold-title"><i class="fa-solid fa-arrow-up-short-wide"></i><span>Order &amp; Hide</span></span>
+      <span class="fold-meta">
+        <i class="fa-solid fa-chevron-down fold-chev"></i>
+      </span>
+    </summary>
+    <div class="fold-body">
+      <div class="flex items-center justify-between gap-2 mb-2.5">
+        <span class="hint">Reorder or hide rows shown in Stremio.</span>
+        <button id="save-order-btn" onclick="saveCatalogOrder()" class="btn-ui btn-primary hidden"><i class="fa-solid fa-floppy-disk"></i> Save order</button>
+      </div>
+      <div id="catalog-order-list" class="space-y-1.5">
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>
     </div>
   </details>
 
-  <div class="grid grid-cols-1 xl:grid-cols-[0.88fr_1.12fr] gap-6">
-    <div class="space-y-6">
-      <details class="fold glass-card rounded-3xl p-5">
-        <summary><h2 class="section-title text-lg">Create catalog</h2></summary>
+  <div class="grid grid-cols-1 xl:grid-cols-[0.88fr_1.12fr] gap-2.5">
+    <div class="space-y-2.5">
+      <details class="fold-card">
+        <summary class="fold-head">
+          <span class="fold-title"><i class="fa-solid fa-plus"></i><span>Create catalog</span></span>
+          <span class="fold-meta"><i class="fa-solid fa-chevron-down fold-chev"></i></span>
+        </summary>
+        <div class="fold-body">
+          <form onsubmit="createCatalog(event)" class="space-y-2.5">
+            <div>
+              <label class="s-label">Catalog Name</label>
+              <input id="catalog-name" class="s-input" placeholder="Example: Bollywood Hits" required>
+            </div>
 
-        <form onsubmit="createCatalog(event)" class="space-y-4">
-          <div>
-            <label class="field-label">Catalog Name</label>
-            <input id="catalog-name" class="field-input" placeholder="Example: Bollywood Hits" required>
-          </div>
-
-          <div>
-            <label class="field-label">Who can see it</label>
-            <select id="catalog-visibility" class="field-select" onchange="onVisibilityModeChange('catalog')">
-              <option value="public">Everyone</option>
-              <option value="tokens">Specific users</option>
-              <option value="owner">Owner only (hidden)</option>
-            </select>
-            <p class="muted text-xs mt-2" id="catalog-visibility-hint">Shown to everyone who installed the addon.</p>
-          </div>
-
-          <div id="catalog-token-picker-wrap" class="hidden">
-            <label class="field-label">Allowed users</label>
-            <div id="catalog-token-picker" class="token-picker"></div>
-          </div>
-
-          <button class="btn-ui btn-primary w-full" type="submit"><i class="fa-solid fa-plus"></i> Create catalog</button>
-        </form>
-      </details>
-
-      <div class="glass-card rounded-3xl p-5">
-        <div class="flex items-center justify-between gap-3 mb-5">
-          <div>
-            <h2 class="section-title text-lg">Your catalogs</h2>
-          </div>
-          <button onclick="loadCatalogs()" class="btn-ui btn-ghost w-10 h-10 !p-0" aria-label="Reload catalogs"><i class="fa-solid fa-rotate"></i></button>
-        </div>
-        <div id="catalog-list-wrapper" class="catalog-list-wrapper collapsed">
-          <div id="catalog-list" class="space-y-3">
-            <div class="skeleton"></div>
-            <div class="skeleton"></div>
-          </div>
-        </div>
-        <button id="catalog-expand-btn" onclick="toggleCatalogExpand()" class="btn-ui btn-ghost w-full hidden">Show all catalogs</button>
-      </div>
-    </div>
-
-    <div class="glass-card rounded-3xl p-5">
-      <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3 mb-5">
-        <div>
-          <div class="flex flex-wrap gap-2 mb-3">
-            <span id="selected-visibility-pill" class="pill hidden"></span>
-            <span id="selected-count-pill" class="pill hidden"></span>
-          </div>
-          <h2 id="selected-title" class="section-title text-lg">Select a catalog</h2>
-          <p id="selected-subtitle" class="muted text-xs mt-1"></p>
-        </div>
-        <button id="delete-catalog-btn" onclick="deleteSelectedCatalog()" class="btn-ui btn-danger hidden md:w-auto">Delete Catalog</button>
-      </div>
-
-      <div id="catalog-empty-guide" class="empty-state p-6 text-center">
-        <div class="mx-auto mb-2.5 grid place-items-center w-11 h-11 rounded-full bg-card-high text-text-secondary"><i class="fa-solid fa-layer-group"></i></div>
-        <h3 class="section-title text-base">Select or create a catalog</h3>
-      </div>
-
-      <div id="catalog-workspace" class="hidden space-y-6">
-        <div class="catalog-card p-4 sm:p-5">
-          <div class="flex flex-col md:flex-row md:items-end gap-3">
-            <div class="flex-1">
-              <label class="field-label">Catalog visibility</label>
-              <select id="ws-visibility" class="field-select" onchange="onVisibilityModeChange('ws')">
+            <div>
+              <label class="s-label">Who can see it</label>
+              <select id="catalog-visibility" class="s-input" onchange="onVisibilityModeChange('catalog')">
                 <option value="public">Everyone</option>
                 <option value="tokens">Specific users</option>
                 <option value="owner">Owner only (hidden)</option>
               </select>
+              <p class="hint mt-1" id="catalog-visibility-hint">Shown to everyone who installed the addon.</p>
             </div>
-            <button onclick="applyCatalogVisibility()" class="btn-ui btn-primary md:w-auto">Apply to all titles</button>
-          </div>
-          <div id="ws-token-picker-wrap" class="hidden mt-3">
-            <label class="field-label">Allowed users</label>
-            <div id="ws-token-picker" class="token-picker"></div>
-          </div>
 
-          <div id="ws-exclusive-wrap" class="hidden mt-3 space-y-2">
-            <label class="toggle-row">
-              <span class="min-w-0">
-                <span class="font-semibold text-sm block"><i class="fa-solid fa-lock"></i> Exclusive to this catalog</span>
-              </span>
-              <input type="checkbox" id="ws-exclusive" class="switch-input hidden" onchange="onExclusiveChange()">
-              <span class="switch"></span>
-            </label>
-            <div id="ws-search-wrap" class="hidden">
-              <label class="toggle-row">
-                <span class="min-w-0">
-                  <span class="font-semibold text-sm block"><i class="fa-solid fa-magnifying-glass"></i> Include in search</span>
-                </span>
-                <input type="checkbox" id="ws-searchable" class="switch-input hidden">
-                <span class="switch"></span>
+            <div id="catalog-token-picker-wrap" class="hidden">
+              <label class="s-label">Allowed users</label>
+              <div id="catalog-token-picker" class="token-picker"></div>
+            </div>
+
+            <button class="btn-ui btn-primary w-full" type="submit"><i class="fa-solid fa-plus"></i> Create catalog</button>
+          </form>
+        </div>
+      </details>
+
+      <details class="fold-card" open>
+        <summary class="fold-head">
+          <span class="fold-title"><i class="fa-solid fa-layer-group"></i><span>Your catalogs</span></span>
+          <span class="fold-meta">
+            <button type="button" onclick="event.preventDefault();loadCatalogs()" class="tip-btn" aria-label="Reload catalogs"><i class="fa-solid fa-rotate text-[10px]"></i></button>
+            <i class="fa-solid fa-chevron-down fold-chev"></i>
+          </span>
+        </summary>
+        <div class="fold-body">
+          <div id="catalog-list-wrapper" class="catalog-list-wrapper collapsed">
+            <div id="catalog-list" class="space-y-2">
+              <div class="skeleton"></div>
+              <div class="skeleton"></div>
+            </div>
+          </div>
+          <button id="catalog-expand-btn" onclick="toggleCatalogExpand()" class="btn-ui btn-ghost w-full hidden">Show all catalogs</button>
+        </div>
+      </details>
+    </div>
+
+    <details class="fold-card" open>
+      <summary class="fold-head">
+        <span class="fold-title"><i class="fa-solid fa-list-check"></i><span id="selected-title">Select a catalog</span></span>
+        <span class="fold-meta">
+          <span id="selected-visibility-pill" class="fold-pill hidden"></span>
+          <span id="selected-count-pill" class="fold-pill hidden"></span>
+          <i class="fa-solid fa-chevron-down fold-chev"></i>
+        </span>
+      </summary>
+      <div class="fold-body">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <p id="selected-subtitle" class="hint m-0"></p>
+          <button id="delete-catalog-btn" onclick="deleteSelectedCatalog()" class="btn-ui btn-danger hidden">Delete Catalog</button>
+        </div>
+
+        <div id="catalog-empty-guide" class="empty-state p-5 text-center">
+          <div class="mx-auto mb-2 grid place-items-center w-9 h-9 rounded-full bg-card-high text-text-secondary"><i class="fa-solid fa-layer-group"></i></div>
+          <p class="text-sm font-medium">Select or create a catalog</p>
+        </div>
+
+        <div id="catalog-workspace" class="hidden space-y-3">
+          <div class="soft-tile">
+            <div class="flex flex-col md:flex-row md:items-end gap-2.5">
+              <div class="flex-1">
+                <label class="s-label">Catalog visibility</label>
+                <select id="ws-visibility" class="s-input" onchange="onVisibilityModeChange('ws')">
+                  <option value="public">Everyone</option>
+                  <option value="tokens">Specific users</option>
+                  <option value="owner">Owner only (hidden)</option>
+                </select>
+              </div>
+              <button onclick="applyCatalogVisibility()" class="btn-ui btn-primary md:w-auto">Apply to all titles</button>
+            </div>
+            <div id="ws-token-picker-wrap" class="hidden mt-2.5">
+              <label class="s-label">Allowed users</label>
+              <div id="ws-token-picker" class="token-picker"></div>
+            </div>
+
+            <div id="ws-exclusive-wrap" class="hidden mt-2.5 pt-2.5 border-t border-border space-y-1.5">
+              <label class="toggle-wrap">
+                <input type="checkbox" id="ws-exclusive" class="toggle-input" onchange="onExclusiveChange()">
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><i class="fa-solid fa-lock text-xs mr-1"></i> Exclusive to this catalog</span>
               </label>
+              <div id="ws-search-wrap" class="hidden">
+                <label class="toggle-wrap">
+                  <input type="checkbox" id="ws-searchable" class="toggle-input">
+                  <span class="toggle-track"></span>
+                  <span class="toggle-label"><i class="fa-solid fa-magnifying-glass text-xs mr-1"></i> Include in search</span>
+                </label>
+              </div>
             </div>
           </div>
 
-        </div>
-
-        <div class="catalog-card p-4 sm:p-5">
-          <div class="flex flex-col sm:flex-row sm:items-end gap-3">
-            <div class="flex-1">
-              <label class="field-label">Search existing media</label>
-              <input id="search-query" class="field-input" placeholder="Search title to add..." onkeydown="if(event.key === 'Enter') searchMedia()">
+          <div class="soft-tile">
+            <div class="flex flex-col sm:flex-row sm:items-end gap-2">
+              <div class="flex-1">
+                <label class="s-label">Search existing media</label>
+                <input id="search-query" class="s-input" placeholder="Search title to add..." onkeydown="if(event.key === 'Enter') searchMedia()">
+              </div>
+              <div class="sm:w-36">
+                <label class="s-label">Type</label>
+                <select id="search-media-type" class="s-input">
+                  <option value="movie">Movie</option>
+                  <option value="tv">Series</option>
+                </select>
+              </div>
+              <button onclick="searchMedia()" class="btn-ui btn-primary sm:w-auto"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
             </div>
-            <div class="sm:w-44">
-              <label class="field-label">Type</label>
-              <select id="search-media-type" class="field-select">
-                <option value="movie">Movie</option>
-                <option value="tv">Series</option>
-              </select>
-            </div>
-            <button onclick="searchMedia()" class="btn-ui btn-primary sm:w-auto"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
           </div>
-        </div>
 
-        <div id="search-results-wrap" class="hidden">
-          <div class="flex items-center justify-between gap-3 mb-3">
-            <h3 class="section-title text-lg">Search Results</h3>
-            <button onclick="clearSearchResults()" class="mini-tab">Clear</button>
-          </div>
-          <div id="search-results" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
-        </div>
-
-        <div class="border-t pt-5" style="border-color: var(--line);">
-          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
-            <div>
-              <h3 class="section-title text-lg">Titles</h3>
+          <div id="search-results-wrap" class="hidden">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="s-label" style="margin:0">Search Results</span>
+              <button onclick="clearSearchResults()" class="mini-tab">Clear</button>
             </div>
-            <button onclick="loadCatalogItems()" class="btn-ui btn-ghost px-3 py-2 text-sm sm:w-auto">Refresh</button>
+            <div id="search-results" class="grid grid-cols-1 lg:grid-cols-2 gap-2"></div>
           </div>
-          <div id="catalog-items" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
+
+          <div class="border-t pt-3" style="border-color: var(--line);">
+            <div class="flex items-center justify-between gap-2 mb-2.5">
+              <span class="s-label" style="margin:0">Titles</span>
+              <button onclick="loadCatalogItems()" class="btn-ui btn-ghost">Refresh</button>
+            </div>
+            <div id="catalog-items" class="grid grid-cols-1 lg:grid-cols-2 gap-2"></div>
+          </div>
         </div>
       </div>
-    </div>
+    </details>
   </div>
 </div>
 

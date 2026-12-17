@@ -4,14 +4,15 @@
 
 {% block content %}
 <style>
-    .subs-shell { display: flex; flex-direction: column; gap: 2rem; }
-    .section-panel, .stat-card, .mobile-user-card, .modal-glass { background: var(--card); border: 1px solid var(--border); }
+    .subs-shell { display: flex; flex-direction: column; gap: .7rem; }
+    .section-panel, .stat-card, .modal-glass { background: var(--card); border: 1px solid var(--border); }
     .section-panel { border-radius: var(--radius); }
+    .mobile-user-card { background: var(--bg); border: 0; }
     .empty-state { border-radius: var(--radius-sm); }
     .section-title { color: var(--text); }
     .section-muted, .text-soft { color: var(--text-sec); }
 
-    .glass-btn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 9999px !important; font-weight: 500 !important; transition: background-color .15s var(--ease), border-color .15s var(--ease), transform .12s var(--ease); white-space: nowrap; }
+    .glass-btn { display: inline-flex; align-items: center; justify-content: center; gap: .42rem; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 9999px !important; font-weight: 500 !important; transition: background-color .15s var(--ease), border-color .15s var(--ease), transform .12s var(--ease); white-space: nowrap; }
     .glass-btn:hover { background: var(--card-high); }
     .glass-btn:active { transform: scale(.97); }
     .glass-btn:disabled { opacity: .45; }
@@ -22,13 +23,13 @@
     .glass-btn-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger) 10%, transparent); }
     .glass-btn-purple, .glass-btn-gold { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 35%, transparent); background: color-mix(in srgb, var(--primary) 10%, transparent); }
 
-    .glass-input, .glass-select { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .7rem 1rem; outline: none; font-size: .9rem; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+    .glass-input, .glass-select { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .5rem .72rem; outline: none; font-size: .85rem; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
     .glass-input::placeholder { color: var(--text-sec); }
-    .glass-input:focus, .glass-select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+    .glass-input:focus, .glass-select:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--ring); }
 
-    .stats-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; padding: 1.25rem; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
-    .stat-value { font-size: 1.5rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
-    .stat-label { margin-top: .2rem; font-size: .85rem; color: var(--text-sec); }
+    .stats-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
+    .stat-value { font-size: 1.08rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+    .stat-label { margin-top: .12rem; font-size: .68rem; color: var(--text-sec); }
 
     .table-shell { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); }
     .subs-table { width: 100%; border-collapse: separate; border-spacing: 0; }
@@ -79,8 +80,8 @@
         .pagination-shell .controls { width: 100%; display: grid; grid-template-columns: 1fr auto 1fr; }
         .pagination-btn { width: 100%; }
     }
-    .plan-card { position: relative; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); transition: border-color .2s var(--ease), transform .25s var(--ease); min-width: 0; }
-    .plan-card:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); transform: translateY(-2px); }
+    .plan-card { position: relative; border-radius: var(--radius-sm); background: var(--bg); border: 0; transition: transform .2s var(--ease); min-width: 0; }
+    .plan-card:hover { transform: translateY(-2px); }
     .metric-badge { display: inline-flex; align-items: center; gap: .4rem; padding: .2rem .65rem; border-radius: 9999px; font-size: .75rem; font-weight: 500; white-space: nowrap; }
     .badge-active { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
     .badge-expired { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
@@ -88,45 +89,49 @@
 
 <div class="subs-shell">
     <!-- Hero -->
-    <header class="page-head" style="margin-bottom:0">
+    <header class="page-head" style="margin-bottom:.25rem">
         <div>
             <h1 class="page-title">Plans</h1>
             <p class="page-sub">Subscription tiers &amp; members</p>
         </div>
         <div class="page-actions">
-            <button onclick="backfillNames()" class="glass-btn px-4 py-2 text-sm" title="Fetch real Telegram names for 'User <id>' entries"><i class="fa-solid fa-id-badge"></i> Sync names</button>
-            <button onclick="fetchSubscribers()" class="glass-btn px-4 py-2 text-sm"><i class="fa-solid fa-rotate-right"></i> Refresh</button>
-            <button onclick="openPlanModal()" class="glass-btn glass-btn-primary px-4 py-2 text-sm"><i class="fa-solid fa-plus"></i> Add plan</button>
+            <button onclick="backfillNames()" class="glass-btn btn-sm" title="Fetch real Telegram names for 'User <id>' entries"><i class="fa-solid fa-id-badge"></i> Sync names</button>
+            <button onclick="fetchSubscribers()" class="glass-btn btn-sm"><i class="fa-solid fa-rotate-right"></i> Refresh</button>
+            <button onclick="openPlanModal()" class="glass-btn glass-btn-primary btn-sm"><i class="fa-solid fa-plus"></i> Add plan</button>
         </div>
     </header>
 
     <!-- Plans -->
-    <section class="section-panel p-5">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
-            <div>
-                <h2 class="text-lg font-semibold section-title">Plans</h2>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-tags"></i><span>Plans</span></span>
+            <span class="fold-meta">
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5" id="plans-container">
+                <div class="empty-state col-span-full text-center px-4 py-8 text-soft">
+                    <i class="fas fa-spinner fa-spin mr-2"></i> Loading plans...
+                </div>
             </div>
         </div>
-
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5" id="plans-container">
-            <div class="empty-state col-span-full text-center px-6 py-10 text-soft">
-                <i class="fas fa-spinner fa-spin mr-2"></i> Loading plans...
-            </div>
-        </div>
-    </section>
+    </details>
 
     <!-- Users -->
-    <section class="section-panel p-5">
-        <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 mb-5">
-            <div>
-                <h2 class="text-lg font-semibold section-title">Subscribers</h2>
-            </div>
-
-            <div class="w-full lg:w-auto grid grid-cols-1 sm:grid-cols-3 gap-3">
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-users"></i><span>Subscribers</span></span>
+            <span class="fold-meta">
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
                 <input
                     id="sub-search"
                     type="text"
-                    placeholder="Search by name, username or ID..."
+                    placeholder="Search name, username or ID..."
                     class="glass-input"
                     oninput="subPage=1; renderSubPage()"
                 >
@@ -141,7 +146,6 @@
                     <option value="50">50 / page</option>
                 </select>
             </div>
-        </div>
 
         <!-- Desktop table -->
         <div class="desktop-table-wrap table-shell">
@@ -174,21 +178,22 @@
         </div>
 
         <!-- Pagination -->
-        <div class="pagination-shell mt-5" id="sub-pagination">
-            <div id="sub-page-info" class="pagination-text text-sm"></div>
+        <div class="pagination-shell mt-3" id="sub-pagination">
+            <div id="sub-page-info" class="pagination-text text-xs"></div>
             <div class="controls">
                 <button id="sub-btn-prev" onclick="subChangePage(-1)"
-                    class="glass-btn pagination-btn px-4 py-2 text-sm font-semibold">
+                    class="glass-btn pagination-btn btn-sm">
                     <i class="fa-solid fa-chevron-left text-xs"></i> Prev
                 </button>
-                <span id="sub-page-num" class="text-sm font-semibold text-center section-title px-2"></span>
+                <span id="sub-page-num" class="text-xs font-medium text-center section-title px-2"></span>
                 <button id="sub-btn-next" onclick="subChangePage(1)"
-                    class="glass-btn pagination-btn px-4 py-2 text-sm font-semibold">
+                    class="glass-btn pagination-btn btn-sm">
                     Next <i class="fa-solid fa-chevron-right text-xs"></i>
                 </button>
             </div>
         </div>
-    </section>
+        </div>
+    </details>
 </div>
 
 <!-- Plan Modal -->

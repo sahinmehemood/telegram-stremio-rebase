@@ -3,53 +3,62 @@
 {% block title %}Dashboard - Telegram Stremio{% endblock %}
 
 {% block content %}
-<div class="space-y-8">
-    <header class="flex flex-wrap items-end justify-between gap-4">
-        <div class="min-w-0">
-            <h1 class="text-[26px] sm:text-3xl font-semibold leading-tight">Overview</h1>
-            <p class="text-text-secondary text-sm mt-0.5">Live server &amp; library</p>
+<div class="space-y-2.5">
+    <header class="page-head">
+        <div>
+            <h1 class="page-title">Overview</h1>
+            <p class="page-sub">Live server &amp; library</p>
         </div>
-        <button onclick="refreshDashboard()" class="btn-ghost px-4 py-2 text-sm">
-            <i id="refresh-icon" class="fa-solid fa-arrows-rotate"></i> Refresh
-        </button>
+        <div class="page-actions">
+            <button onclick="refreshDashboard()" class="btn-ghost btn-sm">
+                <i id="refresh-icon" class="fa-solid fa-arrows-rotate"></i> Refresh
+            </button>
+        </div>
     </header>
 
     <div id="setup-card" class="empty:hidden"></div>
 
-    <section>
-        <h2 class="label-caps mb-2.5 px-1">Server</h2>
-        <div class="glass-panel p-5">
-            <div class="flex items-center gap-3 pb-4 mb-4 border-b border-border">
-                <span class="w-2 h-2 rounded-full {{ 'bg-ok' if system_stats.server_status == 'running' else 'bg-danger' }} shrink-0"></span>
-                <div class="min-w-0">
-                    <p class="font-medium leading-tight">{{ 'Addon server running' if system_stats.server_status == 'running' else 'Server needs attention' }}</p>
-                    <p class="text-sm text-text-secondary truncate">{{ system_stats.telegram_bot }} · {{ system_stats.total_databases }} database{{ '' if system_stats.total_databases == 1 else 's' }}</p>
-                </div>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-y-4 gap-x-6">
-                <div class="min-w-0"><p id="sys-uptime" class="text-xl font-semibold tabular truncate">{{ system_stats.uptime or 'N/A' }}</p><p class="text-sm text-text-secondary">Uptime</p></div>
-                <div class="min-w-0"><p class="text-xl font-semibold tabular"><span id="sys-bots-count">{{ system_stats.connected_bots|default(0) }}</span></p><p class="text-sm text-text-secondary">Bots</p></div>
-                <div class="min-w-0"><p class="text-xl font-semibold tabular"><span id="sys-live-streams">{{ system_stats.total_active_streams }}</span></p><p class="text-sm text-text-secondary">Live streams</p></div>
-                <div class="min-w-0"><p id="sys-version" class="text-xl font-semibold tabular truncate">v{{ system_stats.version }}</p><p class="text-sm text-text-secondary">Version</p></div>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-server"></i><span>Server</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if system_stats.server_status == 'running' else 'warn' }}">{{ 'Running' if system_stats.server_status == 'running' else 'Attention' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>{{ system_stats.telegram_bot }} · {{ system_stats.total_databases }} database{{ '' if system_stats.total_databases == 1 else 's' }} active.</div>
+            <div class="stat-grid">
+                <div class="stat-box"><div id="sys-uptime" class="v truncate">{{ system_stats.uptime or 'N/A' }}</div><div class="l">Uptime</div></div>
+                <div class="stat-box"><div class="v"><span id="sys-bots-count">{{ system_stats.connected_bots|default(0) }}</span></div><div class="l">Bots</div></div>
+                <div class="stat-box"><div class="v"><span id="sys-live-streams">{{ system_stats.total_active_streams }}</span></div><div class="l">Live streams</div></div>
+                <div class="stat-box"><div id="sys-version" class="v truncate">v{{ system_stats.version }}</div><div class="l">Version</div></div>
             </div>
         </div>
-    </section>
+    </details>
 
-    <section>
-        <h2 class="label-caps mb-2.5 px-1">Library</h2>
-        <div class="glass-panel p-5">
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-y-4 gap-x-6">
-                <div><p class="text-xl font-semibold tabular">{{ system_stats.movies }}</p><p class="text-sm text-text-secondary">Movies</p></div>
-                <div><p class="text-xl font-semibold tabular">{{ system_stats.tv_shows }}</p><p class="text-sm text-text-secondary">Series</p></div>
-                <div><p class="text-xl font-semibold tabular">{{ system_stats.total_databases }}</p><p class="text-sm text-text-secondary">Storage nodes</p></div>
-                <div><p class="text-xl font-semibold tabular">{{ "%.1f"|format((system_stats.databases|sum(attribute='storageSize')) / 1048576) }} MB</p><p class="text-sm text-text-secondary">Index size</p></div>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-film"></i><span>Library</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill">{{ (system_stats.movies or 0) + (system_stats.tv_shows or 0) }} titles</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="stat-grid">
+                <div class="stat-box"><div class="v">{{ system_stats.movies }}</div><div class="l">Movies</div></div>
+                <div class="stat-box"><div class="v">{{ system_stats.tv_shows }}</div><div class="l">Series</div></div>
+                <div class="stat-box"><div class="v">{{ system_stats.total_databases }}</div><div class="l">Nodes</div></div>
+                <div class="stat-box"><div class="v">{{ "%.1f"|format((system_stats.databases|sum(attribute='storageSize')) / 1048576) }} MB</div><div class="l">Index size</div></div>
             </div>
             {% if system_stats.databases %}
-            <div class="mt-4 pt-4 border-t border-border space-y-3">
+            <div class="mt-3 pt-3 border-t border-border space-y-2">
                 {% for db_stat in system_stats.databases %}
                 {% set pct = [(db_stat.storageSize / (500 * 1024 * 1024) * 100) | round(1), 100] | min %}
-                <div class="flex items-center gap-4 text-sm">
-                    <span class="w-16 shrink-0 font-medium">{{ db_stat.db_name.replace("storage_", "Node ") }}</span>
+                <div class="flex items-center gap-3 text-xs">
+                    <span class="w-16 shrink-0 font-medium text-text">{{ db_stat.db_name.replace("storage_", "Node ") }}</span>
                     <span class="flex-1 h-1.5 rounded-full bg-card-high overflow-hidden"><span class="block h-full rounded-full bg-primary" style="width: {{ [pct, 1]|max }}%"></span></span>
                     <span class="shrink-0 text-text-secondary tabular">{{ db_stat.movie_count }} / {{ db_stat.tv_count }}</span>
                 </div>
@@ -57,32 +66,52 @@
             </div>
             {% endif %}
         </div>
-    </section>
+    </details>
 
-    <section id="recent-wrap" hidden>
-        <div class="flex items-center justify-between mb-2.5 px-1">
-            <h2 class="label-caps">Recently added</h2>
-            <a href="/media/manage" class="text-sm text-primary hover:underline underline-offset-4">View all</a>
+    <details id="recent-wrap" class="fold-card" open hidden>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-clock-rotate-left"></i><span>Recently added</span></span>
+            <span class="fold-meta">
+                <a href="/media/manage" onclick="event.stopPropagation()" class="fold-pill hover:underline">View all</a>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div id="recent-row" class="poster-row"></div>
         </div>
-        <div id="recent-row" class="poster-row"></div>
-    </section>
+    </details>
 
-    <div class="grid grid-cols-1 lg:grid-cols-5 gap-8">
-        <div class="lg:col-span-3 space-y-8 min-w-0">
-            <section>
-                <h2 class="label-caps mb-2.5 px-1">Shortcuts</h2>
-                <div class="glass-panel overflow-hidden divide-y divide-border">
-                    <a href="/media/manage?media_type=movie" class="list-row"><i class="fa-solid fa-film"></i><span><b>Movies</b><small>Browse &amp; edit</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
-                    <a href="/media/manage?media_type=tv" class="list-row"><i class="fa-solid fa-tv"></i><span><b>TV shows</b><small>Seasons &amp; episodes</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
-                    <a href="/admin/access" class="list-row"><i class="fa-solid fa-key"></i><span><b>Tokens</b><small>Access &amp; limits</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
-                </div>
-            </section>
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-compass"></i><span>Shortcuts</span></span>
+            <span class="fold-meta">
+                <span class="fold-pill">3 links</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body p-0">
+            <div class="divide-y divide-border">
+                <a href="/media/manage?media_type=movie" class="list-row"><i class="fa-solid fa-film"></i><span><b>Movies</b><small>Browse &amp; edit</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
+                <a href="/media/manage?media_type=tv" class="list-row"><i class="fa-solid fa-tv"></i><span><b>TV shows</b><small>Seasons &amp; episodes</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
+                <a href="/admin/access" class="list-row"><i class="fa-solid fa-key"></i><span><b>Tokens</b><small>Access &amp; limits</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
+            </div>
+        </div>
+    </details>
 
-            <section>
-                <div class="flex items-center justify-between gap-3 mb-2.5 px-1">
-                    <h2 class="label-caps">Viewers <span id="ua-online" class="ml-2 normal-case tracking-normal text-primary">0 online</span></h2>
-                    <button onclick="loadUserActivity()" class="text-sm text-text-secondary hover:text-text transition"><i class="fa-solid fa-rotate mr-1"></i>Refresh</button>
-                </div>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-users"></i><span>Viewers</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span id="ua-online" class="fold-pill on">0 online</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Live Stremio / DL viewers tracked across tokens (auto-refreshes every 15s).</div>
+            <div class="flex justify-end mb-2">
+                <button onclick="loadUserActivity()" class="text-xs text-text-secondary hover:text-text transition"><i class="fa-solid fa-rotate mr-1"></i>Refresh</button>
+            </div>
             <script>
                 function uaEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
                 function uaFlag(cc) { if (!cc || cc.length !== 2) return ''; return String.fromCodePoint(...[...cc.toUpperCase()].map(c => 127397 + c.charCodeAt(0))); }
@@ -105,37 +134,36 @@
                     if (pages <= 1) { el.innerHTML = ''; return; }
                     el.innerHTML = `
                         <button onclick="loadUserActivity(${cur - 1})" ${cur <= 1 ? 'disabled' : ''} class="icon-btn border border-border disabled:opacity-40" aria-label="Previous page"><i class="fa-solid fa-chevron-left text-xs"></i></button>
-                        <span class="text-sm text-text-secondary">Page ${cur} of ${pages} · ${data.total} users</span>
+                        <span class="text-xs text-text-secondary">Page ${cur}/${pages} · ${data.total} users</span>
                         <button onclick="loadUserActivity(${cur + 1})" ${cur >= pages ? 'disabled' : ''} class="icon-btn border border-border disabled:opacity-40" aria-label="Next page"><i class="fa-solid fa-chevron-right text-xs"></i></button>`;
                 }
                 function renderUserActivity(data) {
                     const box = document.getElementById('ua-list');
                     const users = data.users || [];
                     document.getElementById('ua-online').textContent = (data.online_count || 0) + ' online';
-                    if (!users.length) { box.innerHTML = '<div class="glass-panel sm:col-span-2 p-6 text-center text-sm text-text-secondary">No viewers yet. Activity shows up here once someone streams.</div>'; renderUaPagination(data); return; }
+                    if (!users.length) { box.innerHTML = '<div class="soft-tile sm:col-span-2 py-5 text-center text-xs text-text-secondary">No viewers yet.</div>'; renderUaPagination(data); return; }
                     box.innerHTML = users.map(u => {
                         const loc = [u.country, u.city].filter(Boolean).join(': ') || 'Unknown';
+                        const fl = uaFlag(u.country_code);
                         const nowLine = u.now_playing
                             ? `<div class="ua-now"><i class="fa-solid fa-play text-[10px] mr-1"></i>${uaEsc(u.now_playing)}</div>`
-                            : `<div class="text-text-secondary text-[13px] mt-2 truncate">${uaEsc(u.last_title || 'No history')}</div>`;
-                        const fl = uaFlag(u.country_code);
-                        return `<div class="ua-card glass-panel">
+                            : `<div class="text-text-secondary text-xs mt-1 truncate">${uaEsc(u.last_title || 'No history')}</div>`;
+                        const metaParts = [
+                            u.online ? 'Online' : uaAgo(u.last_active),
+                            `${fl ? fl + ' ' : ''}${loc}`,
+                            `${u.app || 'App'}${u.device ? ' · ' + u.device : ''}`,
+                            `${u.streams} streams`,
+                        ];
+                        return `<div class="ua-card">
                             <div class="flex items-center justify-between gap-2 min-w-0">
                                 <div class="flex items-center gap-2 min-w-0">
                                     <span class="ua-dot ${u.online ? 'on' : ''}"></span>
-                                    <span class="font-medium truncate">${uaEsc(u.name)}</span>
+                                    <span class="font-medium text-sm truncate">${uaEsc(u.name)}</span>
                                 </div>
                                 <span class="ua-tag ${u.proxy ? 'vpn' : ''}">${u.proxy ? 'VPN' : 'Direct'}</span>
                             </div>
                             ${nowLine}
-                            <div class="ua-meta">
-                                <span><i class="fa-solid fa-signal"></i> <span>${u.online ? 'Online' : uaAgo(u.last_active)}</span></span>
-                                <span><i class="fa-solid fa-location-dot"></i> <span>${fl ? fl + ' ' : ''}${uaEsc(loc)}</span></span>
-                                <span><i class="fa-solid fa-network-wired"></i> <span>${uaEsc(u.isp || '—')}</span></span>
-                                <span><i class="fa-solid fa-mobile-screen-button"></i> <span>${uaEsc(u.app)}${u.device ? ' · ' + uaEsc(u.device) : ''}</span></span>
-                                <span><i class="fa-solid fa-globe"></i> <span>${uaEsc(u.ip || '—')}</span></span>
-                                <span><i class="fa-solid fa-film"></i> <span>${u.streams} streams</span></span>
-                            </div>
+                            <p class="text-[11px] text-text-secondary mt-1.5 truncate">${uaEsc(metaParts.join(' · '))}</p>
                         </div>`;
                     }).join('');
                     renderUaPagination(data);
@@ -150,7 +178,7 @@
                         const res = await fetch(`/api/admin/user-activity?page=${uaPage}&per_page=${uaPerPage}`);
                         renderUserActivity(await res.json());
                     } catch (e) {
-                        box.innerHTML = '<p class="text-text-secondary text-sm">Unable to load user activity.</p>';
+                        box.innerHTML = '<p class="text-text-secondary text-xs">Unable to load user activity.</p>';
                     }
                 }
                 function uaInit() {
@@ -160,27 +188,29 @@
                 }
                 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', uaInit); else uaInit();
             </script>
-                <div id="ua-list" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div class="ua-skel"></div>
-                </div>
-                <div id="ua-pagination" class="flex items-center justify-center flex-wrap gap-3 mt-4"></div>
-            </section>
+            <div id="ua-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div class="ua-skel"></div>
+            </div>
+            <div id="ua-pagination" class="flex items-center justify-center flex-wrap gap-3 mt-3"></div>
         </div>
+    </details>
 
-        <section class="lg:col-span-2 min-w-0">
-            <div class="flex items-center justify-between gap-3 mb-2.5 px-1">
-                <h2 class="label-caps">Live network</h2>
-                <span id="live-stream-count" class="text-sm text-text-secondary">{{ system_stats.total_active_streams or 0 }} active</span>
+    <details class="fold-card" open>
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-wave-square"></i><span>Live network</span></span>
+            <span class="fold-meta">
+                <span id="live-stream-count" class="fold-pill">{{ system_stats.total_active_streams or 0 }} active</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="stat-grid mb-3" style="grid-template-columns:1fr 1fr">
+                <div class="stat-box"><div id="live-now-count" class="v">{{ system_stats.total_active_streams or 0 }}</div><div class="l">Live now</div></div>
+                <div class="stat-box"><div id="recent-stream-count" class="v">0</div><div class="l">Recent</div></div>
             </div>
-            <div class="glass-panel p-5">
-                <div class="grid grid-cols-2 gap-6 pb-4 mb-4 border-b border-border">
-                    <div><p id="live-now-count" class="text-xl font-semibold tabular">{{ system_stats.total_active_streams or 0 }}</p><p class="text-sm text-text-secondary">Live now</p></div>
-                    <div><p id="recent-stream-count" class="text-xl font-semibold tabular">0</p><p class="text-sm text-text-secondary">Recent</p></div>
-                </div>
-                <div id="active-streams-container" class="space-y-3"></div>
-            </div>
-        </section>
-    </div>
+            <div id="active-streams-container" class="space-y-2"></div>
+        </div>
+    </details>
 </div>
 
 <style>
@@ -195,29 +225,25 @@
     .poster-title { margin-top: .5rem; font-size: .88rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .poster-sub { font-size: .78rem; color: var(--text-sec); }
 
-    .list-row { display: flex; align-items: center; gap: 1rem; padding: .95rem 1.1rem; color: var(--text); text-decoration: none; transition: background-color .15s var(--ease); }
+    .list-row { display: flex; align-items: center; gap: .85rem; padding: .8rem 1.05rem; color: var(--text); text-decoration: none; transition: background-color .15s var(--ease); }
     .list-row:hover { background: var(--surface); }
-    .list-row > i:first-child { width: 1.25rem; text-align: center; color: var(--primary); }
+    .list-row > i:first-child { width: 1.15rem; text-align: center; color: var(--primary); }
     .list-row > span { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-    .list-row b { font-weight: 500; }
-    .list-row small { font-size: .82rem; color: var(--text-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .list-row .chev { font-size: .75rem; color: var(--text-sec); transition: transform .2s var(--ease); }
+    .list-row b { font-weight: 500; font-size: .88rem; }
+    .list-row small { font-size: .76rem; color: var(--text-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .list-row .chev { font-size: .72rem; color: var(--text-sec); transition: transform .2s var(--ease); }
     .list-row:hover .chev { transform: translateX(3px); }
 
-    .ua-card { min-width: 0; padding: 1rem; }
-    .ua-dot { width: .5rem; height: .5rem; border-radius: 99px; background: var(--border); flex-shrink: 0; }
+    .ua-card { min-width: 0; padding: .72rem .85rem; background: var(--bg); border: 0; border-radius: var(--radius-sm); }
+    .ua-dot { width: .45rem; height: .45rem; border-radius: 99px; background: var(--border); flex-shrink: 0; }
     .ua-dot.on { background: var(--ok); }
-    .ua-tag { font-size: .7rem; padding: .1rem .5rem; border-radius: 99px; white-space: nowrap; border: 1px solid var(--border); color: var(--text-sec); }
-    .ua-tag.vpn { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
-    .ua-skel { height: 132px; border-radius: var(--radius); border: 1px solid var(--border); background: linear-gradient(90deg, var(--card) 25%, var(--card-high) 37%, var(--card) 63%); background-size: 400% 100%; animation: ua-shimmer 1.4s ease infinite; }
+    .ua-tag { font-size: .66rem; padding: .08rem .45rem; border-radius: 6px; white-space: nowrap; background: var(--surface-2); color: var(--text-sec); }
+    .ua-tag.vpn { color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, transparent); }
+    .ua-skel { height: 84px; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--bg) 25%, var(--card-high) 37%, var(--bg) 63%); background-size: 400% 100%; animation: ua-shimmer 1.4s ease infinite; }
     @keyframes ua-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
-    .ua-now { margin-top: .5rem; font-size: .82rem; color: var(--ok); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .ua-meta { margin-top: .75rem; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .35rem .75rem; font-size: .78rem; }
-    .ua-meta > span { display: flex; align-items: center; gap: .4rem; min-width: 0; color: var(--text-sec); }
-    .ua-meta > span i { width: .9rem; text-align: center; font-size: .7rem; }
-    .ua-meta > span span { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ua-now { margin-top: .35rem; font-size: .78rem; color: var(--ok); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    .stream-card { padding: 1rem; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); min-width: 0; }
+    .stream-card { padding: .75rem .85rem; border-radius: var(--radius-sm); background: var(--bg); border: 0; min-width: 0; }
     .stream-badge-live { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
     .stream-badge-recent { background: var(--card-high); color: var(--text-sec); }
 </style>
