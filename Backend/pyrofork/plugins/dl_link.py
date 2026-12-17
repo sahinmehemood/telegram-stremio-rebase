@@ -466,12 +466,12 @@ def _batch_markup(batch_id: str, route: str = "", *, token: str = ""):
         return None
 
 
-async def _reply_with_safe_markup(msg: Message, text: str, markup=None) -> None:
+async def _reply_with_safe_markup(msg: Message, text: str, markup=None):
     kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
     if markup is not None:
         kw["reply_markup"] = markup
     try:
-        await msg.reply_text(text, **kw)
+        return await msg.reply_text(text, **kw)
     except Exception as exc:
         if markup is not None and "BUTTON_URL_INVALID" in str(exc):
             try:
@@ -481,8 +481,7 @@ async def _reply_with_safe_markup(msg: Message, text: str, markup=None) -> None:
                     kw["reply_markup"] = stripped
                 else:
                     kw.pop("reply_markup", None)
-                await msg.reply_text(text, **kw)
-                return
+                return await msg.reply_text(text, **kw)
             except Exception:
                 pass
         raise
@@ -615,11 +614,11 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
 
 
 #----- Batch pooling (pool mode auto-link)
-# The first file of a burst is linked immediately, exactly as a
-# single file always was. If more files arrive within a short quiet
-# window (an album, a multi-part drop), they are held and answered
-# with ONE combined reply — every link, plus an .m3u playlist of
-# the whole batch. Singles never wait.
+# Wait briefly (BATCH_DETECT_S) before sending a standalone single-file reply so
+# multi-file drops/forwards never emit a redundant single-file link before the
+# combined batch summary. If another file arrives later inside BATCH_QUIET_S,
+# any temporary single reply is automatically deleted when the batch flushes.
+BATCH_DETECT_S = 1.2
 BATCH_QUIET_S = 4.5
 _batch_windows: dict = {}
 
@@ -674,8 +673,16 @@ async def _resolve_auto_entry(
     }
 
 
+async def _safe_delete_msg(msg) -> None:
+    if msg is not None and hasattr(msg, "delete"):
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+
+
 async def _pool_auto(client: Client, message: Message, dl_id) -> None:
-    """Auto-link entry: instant for singles, debounced batch + hosted M3U for multi-file bursts."""
+    """Auto-link entry: clean single reply, or suppressed single + debounced batch for bursts."""
     user_id, user_name = _user_identity(message)
     token = await resolve_token(user_id, user_name)
     if token is None:
@@ -688,6 +695,17 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
         if task is not None and not task.done():
             task.cancel()
         window["task"] = asyncio.create_task(_batch_timer(user_id))
+        if not window.get("status_started") and window.get("first_reply") is None:
+            window["status_started"] = True
+            try:
+                anchor = window.get("first_msg") or message
+                window["status_msg"] = await anchor.reply_text(
+                    "⏳ <b>Collecting files…</b>",
+                    quote=True,
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except Exception:
+                pass
         return
 
     if media_of(message) is None:
@@ -696,6 +714,11 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     window = {
         "sent": [],
         "held": [],
+        "first_msg": message,
+        "first_reply": None,
+        "status_msg": None,
+        "status_started": False,
+        "flushed": False,
         "client": client, "token": token, "dl_id": dl_id,
         "task": None,
     }
@@ -717,6 +740,15 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     task = window.get("task")
     if task is None or task.done():
         window["task"] = asyncio.create_task(_batch_timer(user_id))
+
+    if window["held"] or window.get("flushed") or _batch_windows.get(user_id) is not window:
+        return
+    detect_s = min(BATCH_DETECT_S, max(0.0, float(BATCH_QUIET_S) * 0.5))
+    if detect_s > 0:
+        await asyncio.sleep(detect_s)
+    if window["held"] or window.get("flushed") or _batch_windows.get(user_id) is not window:
+        return
+
     markup = _single_markup(
         info["chat_id"], info["msg_id"],
         token=token, encoded=info["encoded"], name=info["name"],
@@ -729,7 +761,11 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
             f"{_format_links_block(info['links'])}\n\n"
             "<i>Userbot stream · keep link private</i>"
         )
-    await _reply_with_safe_markup(message, reply_body, markup=markup)
+    sent_msg = await _reply_with_safe_markup(message, reply_body, markup=markup)
+    if window.get("held") or window.get("flushed"):
+        await _safe_delete_msg(sent_msg)
+    else:
+        window["first_reply"] = sent_msg
 
 
 async def _batch_timer(user_id: int) -> None:
@@ -742,11 +778,18 @@ async def _batch_timer(user_id: int) -> None:
 
 async def _flush_batch(user_id: int) -> None:
     window = _batch_windows.pop(user_id, None)
-    if not window or not window["held"]:
+    if not window:
+        return
+    window["flushed"] = True
+    if not window["held"]:
         return
     client, token, dl_id = window["client"], window["token"], window["dl_id"]
     entries = list(window["sent"])
-    for target in window["held"]:
+    held = list(window["held"])
+    status_msg = window.get("status_msg")
+    total_all = len(entries) + len(held)
+    step = max(3, len(held) // 4) if held else 1
+    for idx, target in enumerate(held, 1):
         media = media_of(target)
         if media is None:
             continue
@@ -761,14 +804,25 @@ async def _flush_batch(user_id: int) -> None:
                 "src_msg_id": getattr(target, "id", 0),
                 "error": _copy_error_hint(e) if dl_id is not None else str(e),
             })
+        if status_msg is not None and hasattr(status_msg, "edit_text") and len(held) >= 4 and (idx % step == 0 or idx == len(held)):
+            try:
+                await status_msg.edit_text(
+                    f"⏳ <b>Pooling batch…</b> {len(entries)}/{total_all}",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except Exception:
+                pass
     if not entries:
+        await _safe_delete_msg(status_msg)
         return
-    anchor = window["held"][0]
+    anchor = window.get("first_msg") or held[0]
     mode_note = (
         "DL Channel · bot pool, userbot not used · keep links private"
         if dl_id is not None else "Userbot stream · keep links private"
     )
     await _send_batch_summary(anchor, token, entries, mode_note)
+    await _safe_delete_msg(status_msg)
+    await _safe_delete_msg(window.get("first_reply"))
 
 
 async def send_link(client: Client, message: Message, target: Message,

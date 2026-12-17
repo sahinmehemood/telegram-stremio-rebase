@@ -39,26 +39,44 @@ class FakeMedia:
         self.file_unique_id = file_unique_id
 
 
+class _FakeSentMsg:
+    def __init__(self, parent, text):
+        self.parent = parent
+        self.text = text
+        self.deleted = False
+
+    async def edit_text(self, text, **kwargs):
+        self.text = text
+        return self
+
+    async def delete(self):
+        self.deleted = True
+
+
 class FakeMessage:
     def __init__(self, mid=42, user=None, document=None, video=None, reply_to=None,
                  forward_origin=None, forward_from_chat=None,
-                 forward_from_message_id=None):
+                 forward_from_message_id=None, caption=""):
         self.id = mid
         self.from_user = user
         self.chat = SimpleNamespace(id=user.id if user else 0)
         self.document = document
         self.video = video
+        self.caption = caption
         self.reply_to_message = reply_to
         self.forward_origin = forward_origin
         self.forward_from_chat = forward_from_chat
         self.forward_from_message_id = forward_from_message_id
         self.replies = []
+        self.sent_msgs = []
         self.documents = []
         self.command = None
 
     async def reply_text(self, text, **kwargs):
         self.replies.append(text)
-        return None
+        m = _FakeSentMsg(self, text)
+        self.sent_msgs.append(m)
+        return m
 
     async def reply_document(self, data, **kwargs):
         self.documents.append((data, kwargs))
@@ -782,6 +800,7 @@ def test_batch_two_files_one_combined_reply_and_no_m3u_spam():
     async def main():
         reset()
         _pool_on()
+        dl.BATCH_DETECT_S = 0.02
         dl.BATCH_QUIET_S = 0.05
         client = FakeClient()
         m1 = FakeMessage(mid=1, user=FakeUser(OWNER),
@@ -789,18 +808,41 @@ def test_batch_two_files_one_combined_reply_and_no_m3u_spam():
         m2 = FakeMessage(mid=2, user=FakeUser(OWNER),
                          document=FakeMedia("Ep 2.mkv", 200, "U2"))
         await dl.dl_auto_link(client, m1)
-        # First file: instant single reply, exactly like a single file
+        # Late m2 after m1 sent single reply -> batch deletes stale single reply cleanly
         assert len(m1.replies) == 1 and "Ep 1.mkv" in m1.replies[0]
         await dl.dl_auto_link(client, m2)
-        assert m2.replies == []  # held for the batch
-        await _asyncio.sleep(0.3)
-        # One combined expandable reply on the first held message, without noisy dl-batch.m3u file upload
-        assert len(m2.replies) == 1, m2.replies
-        text = m2.replies[0]
+        await _asyncio.sleep(0.25)
+        live = [m.text for m in m1.sent_msgs if not m.deleted]
+        assert len(live) == 1, live
+        text = live[0]
         assert "Ep 1.mkv" in text and "Ep 2.mkv" in text, text
         assert "<blockquote expandable>" in text, text
-        assert m2.documents == []
+        assert m1.documents == [] and m2.documents == []
         assert len(client.copies) == 2
+    run(main())
+
+
+def test_batch_sixteen_file_burst_no_stray_single_reply():
+    async def main():
+        reset()
+        _pool_on()
+        dl.BATCH_DETECT_S = 0.05
+        dl.BATCH_QUIET_S = 0.08
+        client = FakeClient()
+        msgs = [
+            FakeMessage(mid=100 + i, user=FakeUser(OWNER),
+                        document=FakeMedia(f"Show S01E{16 - i:02d}.mkv", 100 + i, f"U16_{i}"))
+            for i in range(16)
+        ]
+        await _asyncio.gather(*(dl.dl_auto_link(client, m) for m in msgs))
+        await _asyncio.sleep(0.3)
+        live = [m.text for m in msgs[0].sent_msgs if not m.deleted]
+        # Never emitted a standalone S01E16 single reply; only final Batch summary chunks remain live
+        assert all("Batch" in t for t in live) and len(live) >= 1, live
+        joined = "\n".join(live)
+        for ep in range(1, 17):
+            assert f"S01E{ep:02d}" in joined
+        assert "S01E16" in joined and "S01E01" in joined
     run(main())
 
 
@@ -808,12 +850,14 @@ def test_batch_single_file_no_followup():
     async def main():
         reset()
         _pool_on()
+        dl.BATCH_DETECT_S = 0.02
         dl.BATCH_QUIET_S = 0.05
         client = FakeClient()
         m1 = FakeMessage(mid=1, user=FakeUser(OWNER), document=FakeMedia())
         await dl.dl_auto_link(client, m1)
         await _asyncio.sleep(0.25)
-        assert len(m1.replies) == 1 and m1.documents == []
+        live = [m for m in m1.sent_msgs if not m.deleted]
+        assert len(live) == 1 and m1.documents == []
     run(main())
 
 
