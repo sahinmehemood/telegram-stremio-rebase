@@ -130,6 +130,23 @@ def _mx_playlist_url(token: str, batch_id: str, active_route: str = "") -> Optio
     return url if _valid_tg_button_url(url) else None
 
 
+def _current_batch_states(msg: Optional[Message]) -> tuple[bool, bool]:
+    """Read (saved, warmed) states from an existing batch inline keyboard."""
+    rm = getattr(msg, "reply_markup", None) if msg is not None else None
+    rows = getattr(rm, "inline_keyboard", None) or []
+    saved = False
+    warmed = False
+    for row in rows:
+        for btn in row:
+            txt = str(getattr(btn, "text", "") or "")
+            cd = str(getattr(btn, "callback_data", "") or "")
+            if txt.startswith("✓ Saved") or txt.startswith("✓ Queued"):
+                saved = True
+            if txt.startswith("✓ Warmed") or (cd.startswith("dlact:wb:") and "Warmed" in txt):
+                warmed = True
+    return saved, warmed
+
+
 def _current_msg_route(msg: Optional[Message]) -> str:
     rm = getattr(msg, "reply_markup", None) if msg is not None else None
     rows = getattr(rm, "inline_keyboard", None) or []
@@ -213,6 +230,7 @@ def build_batch_dl_markup(
     batch_id: str,
     *,
     saved: bool = False,
+    warmed: bool = False,
     active_route: str = "",
     token: str = "",
 ) -> Optional[InlineKeyboardMarkup]:
@@ -220,12 +238,15 @@ def build_batch_dl_markup(
     row = []
     mx = _mx_playlist_url(token, batch_id, active_route)
     if mx:
-        row.append(InlineKeyboardButton("▶ MX Pro", url=mx))
+        row.append(InlineKeyboardButton("▶ Episodes", url=mx))
     if getattr(settings, "local_dl_enabled", True) and batch_id:
         if saved:
-            row.append(InlineKeyboardButton("✓ Queued All", callback_data="dlact:noop"))
+            row.append(InlineKeyboardButton("✓ Saved", callback_data="dlact:noop"))
         else:
-            row.append(InlineKeyboardButton("↓ Save All", callback_data=f"dlact:sb:{batch_id}"))
+            row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sb:{batch_id}"))
+    if getattr(settings, "prewarm_enabled", False) and batch_id:
+        lbl = "✓ Warmed" if warmed else "⚡ Warm"
+        row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wb:{batch_id}"))
     rt = _route_toggle_meta(active_route)
     if rt is not None and batch_id:
         lbl, next_rt = rt
@@ -1335,6 +1356,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
         if op == "sb" and len(parts) >= 3:
             batch_id = parts[2]
             cur_rt = _current_msg_route(msg)
+            _cur_saved, cur_warmed = _current_batch_states(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled", show_alert=True)
@@ -1374,14 +1396,56 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 _ensure_worker()
             if msg is not None:
                 try:
-                    await msg.edit_reply_markup(build_batch_dl_markup(batch_id, saved=True, active_route=cur_rt, token=token))
+                    await msg.edit_reply_markup(build_batch_dl_markup(
+                        batch_id, saved=True, warmed=cur_warmed, active_route=cur_rt, token=token,
+                    ))
                 except Exception:
                     pass
             await cq.answer(f"Queued {queued_n} file(s)" if queued_n else "All files already saved/queued")
             return
 
+        if op == "wb" and len(parts) >= 3:
+            batch_id = parts[2]
+            cur_rt = _current_msg_route(msg)
+            cur_saved, _cur_warmed = _current_batch_states(msg)
+            doc = await ls.get_playlist(batch_id)
+            if not doc or not doc.get("entries"):
+                await cq.answer("Batch expired", show_alert=True)
+                return
+            queued_n = 0
+            valid_entries = 0
+            for ent in doc["entries"]:
+                cid = int(ent.get("chat_id") or 0)
+                mid = int(ent.get("msg_id") or 0)
+                if not cid or not mid:
+                    continue
+                valid_entries += 1
+                ename = str(ent.get("name") or f"file_{mid}.mkv")
+                esz = int(ent.get("size") or 0)
+                ok, note = prewarm_hooks.enqueue_prewarm_direct(
+                    cid, mid, ename, esz,
+                    use_userbot=not str(cid).startswith("-100"),
+                    reply_chat_id=msg.chat.id if msg else uid,
+                    reply_msg_id=msg.id if msg else 0,
+                )
+                if ok:
+                    queued_n += 1
+                elif "disabled" in (note or "").lower():
+                    await cq.answer(note, show_alert=True)
+                    return
+            if valid_entries and msg is not None:
+                try:
+                    await msg.edit_reply_markup(build_batch_dl_markup(
+                        batch_id, saved=cur_saved, warmed=True, active_route=cur_rt, token=token,
+                    ))
+                except Exception:
+                    pass
+            await cq.answer(f"Queued Pre-Warm for {queued_n} file(s)" if queued_n else "All files already queued/warming")
+            return
+
         if op == "rb" and len(parts) >= 4 and msg is not None:
             batch_id, target_rt = parts[2], parts[3]
+            cur_saved, cur_warmed = _current_batch_states(msg)
             doc = await ls.get_playlist(batch_id)
             if not doc or not doc.get("entries"):
                 await cq.answer("Batch expired", show_alert=True)
@@ -1393,16 +1457,13 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 esz = int(ent.get("size") or 0)
                 elinks = _links_for_route(token, eenc, ename, route=target_rt)
                 blocks.append(f"📄 <code>{escape(ename)}</code> ({dl_link.human_size(esz)})\n{_format_links_html(elinks)}")
-            p_base = (
-                SettingsManager.current().lan_base_url if target_rt == "lan" and SettingsManager.current().lan_base_url
-                else SettingsManager.current().base_url
+            mode_note = f"{'LAN' if target_rt == 'lan' else 'Tailnet'} · keep links private"
+            msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, f"\n\n<i>{mode_note}</i>", max_chars=3500)
+            b_markup = build_batch_dl_markup(
+                batch_id, saved=cur_saved, warmed=cur_warmed, active_route=target_rt, token=token,
             )
-            p_url = f"{p_base}/dl/{token}/playlist/{batch_id}.m3u?route={target_rt}"
-            footer = f"\n\n🎵 <b>MX Player Playlist URL ({escape(target_rt.upper())})</b>\n<code>{escape(p_url)}</code>"
-            msgs = dl_link._chunk_blocks(f"🔗 <b>Batch · {len(blocks)} links</b>", blocks, footer, max_chars=3800)
-            b_markup = build_batch_dl_markup(batch_id, active_route=target_rt, token=token)
             try:
-                text = msgs[0].replace("<blockquote>", "<blockquote expandable>", 1) if len(blocks) >= 3 else msgs[0]
+                text = msgs[0]
                 await msg.edit_text(
                     text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
                     reply_markup=b_markup,

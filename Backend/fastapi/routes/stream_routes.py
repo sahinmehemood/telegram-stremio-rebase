@@ -434,14 +434,51 @@ async def mx_playlist_launch_handler(
     doc = await ls.get_playlist(batch_id)
     if not doc or not doc.get("entries"):
         raise HTTPException(status_code=404, detail="Playlist not found or expired")
-    base_url = ls.resolve_request_base_url(request, SettingsManager.current(), route_override=route)
+    settings = SettingsManager.current()
+    base_url = ls.resolve_request_base_url(request, settings, route_override=route)
     if not base_url:
         base_url = str(request.base_url).rstrip("/")
-    qs = f"?route={quote(route, safe='')}" if route in ("lan", "tailnet") else ""
+
+    lan_url = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
+    tail_url = str(getattr(settings, "base_url", "") or "").rstrip("/")
+    active_route = route if route in ("lan", "tailnet") else (
+        "lan" if (lan_url and base_url == lan_url) else ("tailnet" if tail_url else "")
+    )
+    qs = f"?route={quote(active_route, safe='')}" if active_route in ("lan", "tailnet") else ""
     playlist_url = f"{base_url}/dl/{token}/playlist/{batch_id}.m3u{qs}"
-    count = len(doc["entries"])
+
+    switch_route_url = ""
+    switch_route_label = ""
+    if active_route == "lan" and tail_url:
+        switch_route_url = f"{tail_url}/dl/{token}/mx-playlist/{batch_id}?route=tailnet"
+        switch_route_label = "⇄ Tailnet"
+    elif lan_url and active_route != "lan":
+        switch_route_url = f"{lan_url}/dl/{token}/mx-playlist/{batch_id}?route=lan"
+        switch_route_label = "⇄ LAN"
+
+    episodes = []
+    for item in doc["entries"]:
+        item_name = str(item.get("name") or "video.mkv")
+        enc = str(item.get("encoded") or "")
+        if not enc:
+            continue
+        episodes.append({
+            "name": item_name,
+            "caption": str(item.get("caption") or ""),
+            "size": int(item.get("size") or 0),
+            "stream_url": f"{base_url}/dl/{token}/{enc}/{quote(item_name, safe='')}",
+        })
+    if not episodes:
+        raise HTTPException(status_code=404, detail="Playlist empty")
     return PlainResponse(
-        content=ls.render_mx_launcher_html(playlist_url, title=f"Playlist ({count} files)", mime_type="audio/x-mpegurl"),
+        content=ls.render_batch_episodes_html(
+            batch_id,
+            episodes,
+            playlist_url=playlist_url,
+            active_route=active_route,
+            switch_route_url=switch_route_url,
+            switch_route_label=switch_route_label,
+        ),
         media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},
     )

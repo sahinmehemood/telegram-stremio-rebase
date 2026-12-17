@@ -44,10 +44,25 @@ SettingsManager._current = Settings({
 
 # 1) Verify Pyrofork HTML parser in main() cleanly (HTML.parse is async!)
 
-# 2) Verify natural_sort_key orders Ep 1..Ep 10 properly
+# 2) Verify natural_sort_key + extract_episode_info handle messy uploader names & captions cleanly
 names = ["Show E10.mkv", "Show E2.mkv", "Show E1.mkv", "Show S01E05.mkv"]
 ordered = sorted(names, key=lambda n: ls.natural_sort_key(n, 0))
 assert ordered == ["Show E1.mkv", "Show E2.mkv", "Show S01E05.mkv", "Show E10.mkv"], ordered
+
+uploader_items = [
+    ("VID_99.mkv", 10, "Episode 10 Finale"),
+    ("[SubsPlease] Donghua - 03v2 (2025) [1080p] [10bit x265] [A1B2C3D4].mkv", 20, ""),
+    ("[01] Opening.mkv", 30, ""),
+    ("2. Next Arc [HEVC 4K DDP5.1].mkv", 5, ""),
+]
+u_ordered = sorted(uploader_items, key=lambda x: ls.natural_sort_key(x[0], x[1], x[2]))
+assert [x[0] for x in u_ordered] == [
+    "[01] Opening.mkv",
+    "2. Next Arc [HEVC 4K DDP5.1].mkv",
+    "[SubsPlease] Donghua - 03v2 (2025) [1080p] [10bit x265] [A1B2C3D4].mkv",
+    "VID_99.mkv",
+], u_ordered
+assert ls.extract_episode_info("Show (2026) [1080p] [10bit] [x265] [DDP5.1] [A1B2C3D4].mkv") == (None, None, "")
 
 # 3) Fake DB + Client + Media Group (5 files arriving unsorted)
 class _Coll:
@@ -108,12 +123,13 @@ class _FakeClient:
         return list(self.album)
 
 class _Msg:
-    def __init__(self, mid, doc=None, reply_to=None, media_group_id=None):
+    def __init__(self, mid, doc=None, reply_to=None, media_group_id=None, caption=""):
         self.id = mid
         self.from_user = SimpleNamespace(id=111, first_name="Yan", username="yan")
         self.chat = SimpleNamespace(id=111)
         self.document = doc
         self.video = None
+        self.caption = caption
         self.reply_to_message = reply_to
         self.media_group_id = media_group_id
         self.command = None
@@ -121,17 +137,22 @@ class _Msg:
         self.docs = []
         self.edits = []
         self.text = ""
+        self.reply_markup = None
     async def reply_text(self, text, **kw):
         self.replies.append((text, kw))
         m = _Msg(self.id + 1000, reply_to=self.reply_to_message)
         m.text = text
+        m.reply_markup = kw.get("reply_markup")
         return m
     async def reply_document(self, data, **kw):
         self.docs.append((data.getvalue().decode("utf-8"), kw))
     async def edit_text(self, text, **kw):
         self.text = text
+        if "reply_markup" in kw:
+            self.reply_markup = kw["reply_markup"]
         self.edits.append((text, kw))
     async def edit_reply_markup(self, markup):
+        self.reply_markup = markup
         self.edits.append(("MARKUP", markup))
 
 async def main():
@@ -144,25 +165,29 @@ async def main():
     ]
     client.album = album_msgs
 
-    # Reply /dl to 1st file of the 5-file grouped album -> expects ALL 5 links sorted E1..E5 + hosted .m3u URL!
+    # Reply /dl to 1st file of the 5-file grouped album -> expects ALL 5 links sorted E1..E5 + ▶ Episodes + ⚡ Warm!
     cmd_msg = _Msg(99, reply_to=album_msgs[0])
     cmd_msg.command = ["dl"]
     await dl_link.dl_command(client, cmd_msg)
     assert len(cmd_msg.replies) == 1
+    assert cmd_msg.docs == []  # No noisy dl-batch.m3u file upload
     batch_text, batch_kw = cmd_msg.replies[0]
     for ep in range(1, 6):
         assert f"Anime Ep {ep}.mkv" in batch_text, batch_text
     assert batch_text.index("Anime Ep 1.mkv") < batch_text.index("Anime Ep 5.mkv")
     assert "<blockquote expandable>" in batch_text
-    assert "/dl/TOK111/playlist/" in batch_text
+    assert "MX Player Playlist URL" not in batch_text
     markup = batch_kw.get("reply_markup")
     assert markup is not None and len(markup.inline_keyboard) == 1
+    btn_texts = [btn.text for btn in markup.inline_keyboard[0]]
+    assert btn_texts == ["▶ Episodes", "↓ Save", "⚡ Warm", "⇄ LAN"], btn_texts
     assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0] if btn.callback_data)
 
-    # Extract batch_id and hit FastAPI hosted playlist route with LAN vs Tailnet Host headers
+    # Extract batch_id from ▶ Episodes URL and hit FastAPI hosted playlist & Episodes launcher routes
     import re
-    m = re.search(r"/dl/TOK111/playlist/([A-Za-z0-9]+)\.m3u", batch_text)
-    assert m, batch_text
+    ep_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "▶ Episodes"), "")
+    m = re.search(r"/dl/TOK111/mx-playlist/([A-Za-z0-9]+)", ep_btn_url or "")
+    assert m, ep_btn_url
     batch_id = m.group(1)
 
     req_lan = SimpleNamespace(method="GET", headers={"host": "192.168.1.50:8000"})
@@ -205,12 +230,32 @@ async def main():
 
     batch_msg = _Msg(201)
     batch_msg.text = batch_text
+    batch_msg.reply_markup = markup
+
+    # Tap ⚡ Warm (dlact:wb) -> queues all 5 episodes for Pre-Warm and flips button to ✓ Warmed
+    prewarm_calls = []
+    orig_enq = prewarm_hooks.enqueue_prewarm_direct
+    def _fake_enq(cid, mid, nm, sz, **kw):
+        prewarm_calls.append((cid, mid, nm))
+        return True, "Queued Pre-Warm"
+    prewarm_hooks.enqueue_prewarm_direct = _fake_enq
+    try:
+        await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:wb:{batch_id}", batch_msg))
+    finally:
+        prewarm_hooks.enqueue_prewarm_direct = orig_enq
+    assert len(prewarm_calls) == 5, prewarm_calls
+    assert answers[-1][0] == "Queued Pre-Warm for 5 file(s)"
+    assert any(b.text == "✓ Warmed" for b in batch_msg.reply_markup.inline_keyboard[0])
+
+    # Tap ⇄ Tailnet/LAN (dlact:rb) -> updates links & preserves ✓ Warmed state!
     await local_download_hooks.dlact_callback(client, _CQ(111, f"dlact:rb:{batch_id}:tailnet", batch_msg))
     assert "https://box.ts.net:8000/dl/TOK111/" in batch_msg.text
+    assert "<blockquote expandable>" in batch_msg.text
     assert answers[-1][0] == "Route: TAILNET"
+    assert any(b.text == "✓ Warmed" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Verify ▶ MX Pro URL button presence & localhost rejection
-    assert any(b.text == "▶ MX Pro" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
+    # Verify ▶ Episodes URL button presence & localhost rejection
+    assert any(b.text == "▶ Episodes" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
     assert local_download_hooks._valid_tg_button_url("http://192.168.1.50:8000/dl/a") is True
     assert local_download_hooks._valid_tg_button_url("http://localhost:8000/dl/a") is False
 
@@ -233,8 +278,25 @@ async def main():
     )
     mxp_html = mxp_resp.body.decode("utf-8")
     assert mxp_resp.status_code == 200
+    assert "Episodes · 5" in mxp_html
+    assert mxp_html.count("▶ MX Pro") == 6  # subtitle + 5 episode buttons
+    assert "intent://box.ts.net:8000/dl/TOK111/" in mxp_html
+    assert "package=com.mxtech.videoplayer.pro" in mxp_html
     assert f"box.ts.net:8000/dl/TOK111/playlist/{batch_id}.m3u" in mxp_html
-    assert "type=audio/x-mpegurl" in mxp_html
+    assert "ts_ep_last_" in mxp_html
+
+    # Verify XSS escaping & route switch pill inside Episodes batch launcher
+    xss_bid = await ls.save_playlist([
+        {"name": 'Ep1 "><script>alert(1)</script>.mkv', "caption": '<img src=x onerror=alert(2)>', "encoded": enc_ok, "size": 2048},
+        {"name": "Ep2.mkv", "caption": "Episode 02", "encoded": enc_ok, "size": 4096},
+    ])
+    xss_resp = await stream_routes.mx_playlist_launch_handler(
+        req_lan, "TOK111", xss_bid, route="lan", token_data={"is_admin": True}
+    )
+    xss_html = xss_resp.body.decode("utf-8")
+    assert "<script>alert(1)</script>" not in xss_html
+    assert "<img src=x onerror=alert(2)>" not in xss_html
+    assert "⇄ Tailnet" in xss_html
 
     try:
         await stream_routes.mx_launch_handler(req_lan, "TOK111", "BAD_ENC", "a.mkv", token_data={"is_admin": True})

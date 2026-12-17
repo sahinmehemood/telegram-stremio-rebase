@@ -467,19 +467,72 @@ async def iter_local_file(file_path: str, start: int, end: int, chunk_size: int 
 
 _MEMORY_PLAYLISTS: Dict[str, dict] = {}
 _MAX_MEMORY_PLAYLISTS = 256
-_EP_PATTERN = re.compile(r"(?:[Ss](\d+)[ ._-]*[Ee](\d+)|(?:^|\W)[Ee][Pp]?\.?\s*(\d{1,4})(?=\W|$))")
+_SE_PATTERN = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,4})\b")
+_EXPLICIT_EP_PATTERN = re.compile(
+    r"(?:^|[\W_])(?:[Ee][Pp](?:isode)?\.?\s*|#[ ]*|[Ee])(\d{1,4})(?=\D|$)"
+)
+_NOISE_TOKENS_RE = re.compile(
+    r"\b(?:480|720|1080|1440|2160|[48]k)\b|"
+    r"\b(?:480|720|1080|1440|2160)p\b|"
+    r"\b(?:x264|x265|h\.?264|h\.?265|av1|hevc|avc|aac|ac3|eac3|dts|ddp?\d(?:\.\d)?|"
+    r"8bit|10bit|12bit|\d{2,3}fps|v\d+)\b|"
+    r"\b(?:19\d{2}|20\d{2})(?:[-./]\d{1,2}(?:[-./]\d{1,2})?)?\b|"
+    r"[\[(][0-9a-fA-F]{6,8}[\])]|"
+    r"\b\d+(?:\.\d+)?\s*(?:gb|mb|kb|gib|mib|kib)\b",
+    re.IGNORECASE,
+)
+_BARE_EP_PATTERNS = (
+    re.compile(r"(?:\s-\s|_)(\d{1,4})(?:v\d+)?(?=\s|\[|\(|_|\.|$)"),
+    re.compile(r"^\s*[\[(]?(\d{1,3})[\])]?[ ._-]+"),
+    re.compile(r"[\[(](\d{1,3})[\])]"),
+)
 
 
-def natural_sort_key(name: str, msg_id: int = 0) -> Tuple[int, int, int, str]:
-    """Order files naturally by S/E number (S01E02 < S01E10), falling back to msg_id."""
+def _strip_tech_noise(text: str) -> str:
+    cleaned = _NOISE_TOKENS_RE.sub(" ", str(text or ""))
+    # Drop file extension suffix so ".mp4" / ".mkv" doesn't interfere
+    return re.sub(r"\.[a-z0-9]{2,4}$", "", cleaned, flags=re.IGNORECASE)
+
+
+def extract_episode_info(name: str, caption: str = "") -> Tuple[Optional[int], Optional[int], str]:
+    """Detect (season, episode, display_label) from filename and optional Telegram caption."""
+    sources = [str(name or "").strip(), str(caption or "").strip()]
+    for src in sources:
+        if not src:
+            continue
+        m = _SE_PATTERN.search(src)
+        if m:
+            s_num, e_num = int(m.group(1)), int(m.group(2))
+            return s_num, e_num, f"S{s_num:02d}E{e_num:02d}"
+    for src in sources:
+        if not src:
+            continue
+        cleaned = _strip_tech_noise(src)
+        m = _EXPLICIT_EP_PATTERN.search(cleaned)
+        if m:
+            e_num = int(m.group(1))
+            if 0 < e_num <= 1900:
+                return 1, e_num, f"Ep {e_num:02d}"
+    for src in sources:
+        if not src:
+            continue
+        cleaned = _strip_tech_noise(src)
+        for pat in _BARE_EP_PATTERNS:
+            m = pat.search(cleaned)
+            if m:
+                e_num = int(m.group(1))
+                if 0 < e_num <= 1900:
+                    return 1, e_num, f"Ep {e_num:02d}"
+    return None, None, ""
+
+
+def natural_sort_key(name: str, msg_id: int = 0, caption: str = "") -> Tuple[int, int, int, int, str]:
+    """Order files naturally by S/E number (filename + caption), falling back to msg_id."""
     text = str(name or "")
-    m = _EP_PATTERN.search(text)
-    if m:
-        if m.group(1) is not None and m.group(2) is not None:
-            return (0, int(m.group(1)), int(m.group(2)), text.lower())
-        if m.group(3) is not None:
-            return (0, 1, int(m.group(3)), text.lower())
-    return (1, 0, int(msg_id or 0), text.lower())
+    s_num, e_num, _lbl = extract_episode_info(text, caption)
+    if e_num is not None:
+        return (0, int(s_num or 1), int(e_num), int(msg_id or 0), text.lower())
+    return (1, 0, int(msg_id or 0), 0, text.lower())
 
 
 def render_m3u(entries: List[Tuple[str, str]]) -> str:
@@ -637,8 +690,143 @@ def render_mx_launcher_html(stream_url: str, title: str = "", mime_type: str = "
         f"<a class='btn sec' href=\"{esc_stream}\">Download / Browser</a>"
         "</div><script>"
         f"var _u={js_intent},_s={js_stream};"
-        "function copyUrl(btn){if(navigator.clipboard){navigator.clipboard.writeText(_s).then(function(){"
-        "if(btn)btn.textContent='Copied ✓';}).catch(function(){});}}"
+        "function copyUrl(btn){"
+        "var done=function(){if(btn)btn.textContent='Copied ✓';};"
+        "if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(_s).then(done).catch(function(){fallbackCopy(_s,done);});}"
+        "else{fallbackCopy(_s,done);}}"
+        "function fallbackCopy(t,cb){try{var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';"
+        "document.body.appendChild(a);a.select();document.execCommand('copy');document.body.removeChild(a);if(cb)cb();}catch(e){}}"
         "setTimeout(function(){try{window.location.href=_u;}catch(e){}},120);"
+        "</script></body></html>"
+    )
+
+
+def _human_bytes(n: int) -> str:
+    val = float(max(0, int(n or 0)))
+    if val <= 0:
+        return ""
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{val:.1f} {unit}" if unit in ("GB", "TB") else f"{int(round(val))} {unit}"
+        val /= 1024.0
+    return ""
+
+
+def render_batch_episodes_html(
+    batch_id: str,
+    episodes: List[dict],
+    *,
+    playlist_url: str = "",
+    active_route: str = "",
+    switch_route_url: str = "",
+    switch_route_label: str = "",
+) -> str:
+    """Render a minimal 1-tap MX Player Pro episode launcher page for a batch."""
+    count = len(episodes)
+    route_tag = "LAN" if active_route == "lan" else ("Tailnet" if active_route == "tailnet" else "")
+    badge_html = f"<span class='pill'>{html.escape(route_tag)}</span>" if route_tag else ""
+    switch_html = (
+        f"<a class='pill link' href=\"{html.escape(switch_route_url, quote=True)}\">{html.escape(switch_route_label)}</a>"
+        if switch_route_url and switch_route_label else ""
+    )
+
+    rows_html = []
+    for idx, ep in enumerate(episodes):
+        name = str(ep.get("name") or f"Episode {idx + 1}").strip()
+        caption = str(ep.get("caption") or "").strip()
+        stream_url = str(ep.get("stream_url") or "").strip()
+        size_txt = _human_bytes(int(ep.get("size") or 0))
+        _s, _e, ep_lbl = extract_episode_info(name, caption)
+        badge = ep_lbl or f"#{idx + 1:02d}"
+        intent_uri = build_mx_intent_uri(stream_url, title=name, mime_type="video/*")
+
+        meta_parts = [p for p in (size_txt,) if p]
+        cap_html = ""
+        if caption and caption.lower() not in name.lower():
+            short_cap = caption[:110] + ("…" if len(caption) > 110 else "")
+            cap_html = f"<div class='cap'>{html.escape(short_cap)}</div>"
+        meta_html = f"<div class='meta'>{html.escape(' · '.join(meta_parts))}</div>" if meta_parts else ""
+
+        rows_html.append(
+            f"<div class='ep' data-idx='{idx}'>"
+            "<div class='ep-main'>"
+            f"<div class='ep-top'><span class='num'>{html.escape(badge)}</span>"
+            f"<span class='state' data-state='{idx}'></span></div>"
+            f"<div class='name'>{html.escape(name)}</div>"
+            f"{cap_html}{meta_html}"
+            "</div>"
+            "<div class='ep-act'>"
+            f"<a class='btn pri' href=\"{html.escape(intent_uri, quote=True)}\" onclick='markOpen({idx})'>▶ MX Pro</a>"
+            f"<button type='button' class='btn sec' data-url=\"{html.escape(stream_url, quote=True)}\" onclick='copyItem(this)'>Copy</button>"
+            "</div>"
+            "</div>"
+        )
+
+    esc_pl = html.escape(playlist_url, quote=True) if playlist_url else ""
+    footer_btns = []
+    if esc_pl:
+        footer_btns.append(f"<a class='btn sec' href=\"{esc_pl}\" download>Download .m3u</a>")
+        footer_btns.append(f"<button type='button' class='btn sec' data-url=\"{esc_pl}\" onclick='copyItem(this)'>Copy .m3u URL</button>")
+    footer_html = f"<div class='foot'>{''.join(footer_btns)}</div>" if footer_btns else ""
+
+    js_bid = json.dumps(str(batch_id or ""))
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>Episodes ({count}) · TG Stremio</title>"
+        "<style>"
+        "*{box-sizing:border-box}"
+        "body{font-family:system-ui,-apple-system,sans-serif;background:#0e1015;color:#e6edf3;margin:0;padding:16px}"
+        ".wrap{max-width:520px;margin:0 auto}"
+        ".hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}"
+        "h1{font-size:18px;font-weight:650;margin:0}"
+        ".pills{display:flex;gap:6px;align-items:center}"
+        ".pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:#1b2230;color:#9cc2ff;border:1px solid #2b3548;text-decoration:none}"
+        ".pill.link{color:#dce2ea;background:#161a22}"
+        ".sub{font-size:12px;color:#8b949e;margin:0 0 14px}"
+        ".ep{background:#161a22;border:1px solid #262e3b;border-radius:14px;padding:12px 14px;margin-bottom:10px;display:flex;flex-direction:column;gap:10px}"
+        ".ep.is-last{border-color:#4b7bec}"
+        ".ep.is-next{border-color:#3b82f6;background:#151c29}"
+        ".ep-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}"
+        ".num{font-size:11px;font-weight:700;letter-spacing:.03em;color:#60a5fa}"
+        ".state{font-size:11px;color:#8b949e}"
+        ".ep.is-last .state{color:#9cc2ff;font-weight:600}"
+        ".ep.is-next .state{color:#6ee7b7;font-weight:600}"
+        ".name{font-size:13.5px;font-weight:600;line-height:1.35;word-break:break-word}"
+        ".cap{font-size:12px;color:#9aa4b2;margin-top:3px;word-break:break-word}"
+        ".meta{font-size:11.5px;color:#7d8590;margin-top:4px}"
+        ".ep-act{display:flex;gap:8px}"
+        ".btn{display:inline-flex;align-items:center;justify-content:center;padding:9px 14px;border-radius:10px;"
+        "font-size:13px;font-weight:600;text-decoration:none;border:0;cursor:pointer}"
+        ".pri{flex:1;background:#60a5fa;color:#081424}"
+        ".sec{background:#212734;color:#dce2ea;border:1px solid #2e3747}"
+        ".foot{display:flex;gap:8px;margin-top:14px}"
+        ".foot .btn{flex:1;font-size:12px;padding:10px}"
+        "</style></head><body><div class='wrap'>"
+        "<div class='hdr'>"
+        f"<h1>Episodes · {count}</h1>"
+        f"<div class='pills'>{badge_html}{switch_html}</div>"
+        "</div>"
+        "<p class='sub'>Tap ▶ MX Pro to play directly in MX Player Pro.</p>"
+        f"{''.join(rows_html)}"
+        f"{footer_html}"
+        "</div><script>"
+        f"var _bid={js_bid},_lk='ts_ep_last_'+_bid;"
+        "function applyState(){try{var raw=localStorage.getItem(_lk);if(raw===null)return;"
+        "var last=parseInt(raw,10);if(isNaN(last))return;"
+        "document.querySelectorAll('.ep').forEach(function(el){el.classList.remove('is-last','is-next');"
+        "var i=parseInt(el.getAttribute('data-idx'),10),st=el.querySelector('.state');"
+        "if(i===last){el.classList.add('is-last');if(st)st.textContent='Last opened';}"
+        "else if(i===last+1){el.classList.add('is-next');if(st)st.textContent='Up next';}"
+        "else if(st){st.textContent='';}});}catch(e){}}"
+        "function markOpen(idx){try{localStorage.setItem(_lk,String(idx));}catch(e){}applyState();}"
+        "function _flashCopy(btn){if(!btn)return;var orig=btn.textContent;btn.textContent='Copied ✓';setTimeout(function(){btn.textContent=orig;},1400);}"
+        "function _fallbackCopy(t,cb){try{var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';"
+        "document.body.appendChild(a);a.select();document.execCommand('copy');document.body.removeChild(a);if(cb)cb();}catch(e){}}"
+        "function copyItem(btn){var u=btn&&btn.getAttribute('data-url');if(!u)return;"
+        "var done=function(){_flashCopy(btn);};"
+        "if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(u).then(done).catch(function(){_fallbackCopy(u,done);});}"
+        "else{_fallbackCopy(u,done);}}"
+        "applyState();"
         "</script></body></html>"
     )

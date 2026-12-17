@@ -778,7 +778,7 @@ def test_build_m3u_format():
     assert "#EXTINF:-1,C D.mkv\nhttp://x/2\n" in out  # newline in name flattened
 
 
-def test_batch_two_files_one_combined_reply_and_m3u():
+def test_batch_two_files_one_combined_reply_and_no_m3u_spam():
     async def main():
         reset()
         _pool_on()
@@ -794,15 +794,12 @@ def test_batch_two_files_one_combined_reply_and_m3u():
         await dl.dl_auto_link(client, m2)
         assert m2.replies == []  # held for the batch
         await _asyncio.sleep(0.3)
-        # One combined reply on the first held message, with both links
+        # One combined expandable reply on the first held message, without noisy dl-batch.m3u file upload
         assert len(m2.replies) == 1, m2.replies
         text = m2.replies[0]
         assert "Ep 1.mkv" in text and "Ep 2.mkv" in text, text
-        assert len(m2.documents) == 1
-        data, kwargs = m2.documents[0]
-        assert kwargs.get("file_name") == "dl-batch.m3u"
-        body = data.getvalue().decode()
-        assert body.startswith("#EXTM3U") and body.count("#EXTINF") == 2
+        assert "<blockquote expandable>" in text, text
+        assert m2.documents == []
         assert len(client.copies) == 2
     run(main())
 
