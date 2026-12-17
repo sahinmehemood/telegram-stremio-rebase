@@ -1,6 +1,7 @@
 import asyncio
 import time
 from datetime import datetime
+from urllib.parse import urlparse
 
 import httpx
 
@@ -101,7 +102,31 @@ async def _check_base_url() -> dict:
         return {"key": "base_url", "label": "Base URL", "status": "ok",
                 "message": f"Reachable (HTTP {resp.status_code}).", "url": base}
     except Exception as e:
-        return {"key": "base_url", "label": "Base URL", "status": "error", "message": str(e)[:140], "url": base}
+        parsed = urlparse(base if "://" in base else f"http://{base}")
+        host = (parsed.hostname or "").lower()
+        err_msg = str(e)
+        is_dns = (
+            "No address associated with hostname" in err_msg
+            or "Name or service not known" in err_msg
+            or "Errno 7" in err_msg
+        )
+        if is_dns and (host.endswith(".ts.net") or host.endswith(".local")):
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            local_url = f"http://127.0.0.1:{port}/status"
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    local_resp = await client.get(local_url)
+                if local_resp.status_code < 400:
+                    return {
+                        "key": "base_url",
+                        "label": "Base URL",
+                        "status": "degraded",
+                        "message": "Local server is up, but MagicDNS (*.ts.net) cannot resolve inside Termux — test from another Tailnet device.",
+                        "url": base,
+                    }
+            except Exception:
+                pass
+        return {"key": "base_url", "label": "Base URL", "status": "error", "message": err_msg[:140], "url": base}
 
 
 async def run_health_checks(force: bool = False) -> dict:
