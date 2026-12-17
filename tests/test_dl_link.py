@@ -303,7 +303,7 @@ def reset():
 
 def test_handlers_registered():
     names = [fn.__name__ for _f, _g, fn in STUBS.Client.handlers]
-    assert names == ["dl_auto_link", "dl_command", "dl_list_command", "dl_check_command"], names
+    assert names == ["dl_auto_link", "dl_command", "dl_list_command", "dl_clear_command", "dl_check_command"], names
 
 
 def test_pure_helpers():

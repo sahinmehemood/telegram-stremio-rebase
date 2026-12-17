@@ -154,6 +154,12 @@ class WarmPlanner:
         self._active_keys.clear()
         return count
 
+    def reset(self) -> int:
+        dropped = self.cancel_all()
+        self._used_mb = 0.0
+        self._warmed_today = 0
+        return dropped
+
     def stats(self, today: Optional[date] = None) -> Dict[str, Any]:
         if today is not None:
             self._roll(today)

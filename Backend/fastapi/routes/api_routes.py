@@ -2678,6 +2678,40 @@ async def clear_buffer_cache_api() -> dict:
     return {"status": "success", "message": "Streaming chunk cache cleared.", "cache": cache_stats}
 
 
+async def clear_prewarm_api() -> dict:
+    from Backend.pyrofork.plugins.prewarm_hooks import clear_prewarm, prewarm_snapshot
+    res = clear_prewarm()
+    return {
+        "status": "success",
+        "message": f"Pre-Warm cleared ({res['dropped_queue']} queued, {res['freed_mb']} MiB freed).",
+        "result": res,
+        "prewarm": prewarm_snapshot(),
+    }
+
+
+async def clear_dl_links_api() -> dict:
+    from Backend.pyrofork.plugins.dl_link import clear_all_dl_links, dl_pooled_count
+    res = await clear_all_dl_links()
+    return {
+        "status": "success",
+        "message": f"Cleared {res['cleared_docs']} pooled link(s) ({res['deleted_posts']} post(s) deleted).",
+        "result": res,
+        "dl_pooled": await dl_pooled_count(),
+    }
+
+
+async def get_settings_live_stats_api() -> dict:
+    from Backend.helper import stream_buffer as sb
+    from Backend.pyrofork.plugins.prewarm_hooks import prewarm_snapshot
+    from Backend.pyrofork.plugins.dl_link import dl_pooled_count
+    return {
+        "status": "success",
+        "buffer": sb.snapshot(),
+        "prewarm": prewarm_snapshot(),
+        "dl_pooled": await dl_pooled_count(),
+    }
+
+
 def _bot_admin_privileges() -> ChatPrivileges:
     return ChatPrivileges(
         can_manage_chat=True,

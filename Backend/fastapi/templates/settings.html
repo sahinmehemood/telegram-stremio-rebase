@@ -187,19 +187,19 @@
                     <div class="stat-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
                         <div class="stat-box">
                             <div class="v tabular" id="buffer-ram-val">{{ (buffer_health['cache']['size_bytes'] / 1048576) | round(1) }} MiB</div>
-                            <div class="l">RAM / {{ (buffer_health['cache']['budget_bytes'] / 1048576) | round(0) }} MiB</div>
+                            <div class="l" id="buffer-ram-lbl">RAM / {{ (buffer_health['cache']['budget_bytes'] / 1048576) | round(0) }} MiB</div>
                         </div>
                         <div class="stat-box">
                             <div class="v tabular" id="buffer-disk-val">{% if buffer_health['cache']['disk'] %}{{ (buffer_health['cache']['disk']['size_bytes'] / 1048576) | round(1) }} MiB{% else %}0 MiB{% endif %}</div>
-                            <div class="l">{% if buffer_health['cache']['disk'] %}Disk / {{ (buffer_health['cache']['disk']['budget_bytes'] / 1048576) | round(0) }} MiB{% else %}Disk off{% endif %}</div>
+                            <div class="l" id="buffer-disk-lbl">{% if buffer_health['cache']['disk'] %}Disk / {{ (buffer_health['cache']['disk']['budget_bytes'] / 1048576) | round(0) }} MiB{% else %}Disk off{% endif %}</div>
                         </div>
                         <div class="stat-box">
-                            <div class="v tabular">{{ buffer_health['speed_mbps'] }} Mbps</div>
-                            <div class="l">Speed ({{ buffer_health['speed_samples'] }})</div>
+                            <div class="v tabular" id="buffer-speed-val">{{ buffer_health['speed_mbps'] }} Mbps</div>
+                            <div class="l" id="buffer-speed-lbl">Speed ({{ buffer_health['speed_samples'] }})</div>
                         </div>
                         <div class="stat-box">
-                            <div class="v tabular">{% if buffer_health['rss_mb'] %}{{ buffer_health['rss_mb'] }} MiB{% else %}—{% endif %}</div>
-                            <div class="l">RSS · {{ buffer_health['metrics']['floods_seen'] }} floods</div>
+                            <div class="v tabular" id="buffer-rss-val">{% if buffer_health['rss_mb'] %}{{ buffer_health['rss_mb'] }} MiB{% else %}—{% endif %}</div>
+                            <div class="l" id="buffer-rss-lbl">RSS · {{ buffer_health['metrics']['floods_seen'] }} floods</div>
                         </div>
                     </div>
                     <p class="hint" id="buffer-live-meta" style="margin-top:.45rem">
@@ -211,10 +211,13 @@
                 </div>
                 {% endif %}
 
-                <div style="margin-top:.75rem">
+                <div class="flex items-center justify-between gap-2 flex-wrap" style="margin-top:.75rem">
                     <button type="button" class="sess-btn" id="clear-buffer-cache-btn" onclick="clearBufferCache()">
                         <i class="fa-solid fa-broom"></i> Clear Cache
                     </button>
+                    <span class="hint flex items-center gap-1.5" style="font-size:.7rem">
+                        <span class="inline-block w-1.5 h-1.5 rounded-full bg-ok"></span> Live
+                    </span>
                 </div>
             </div>
         </div>
@@ -251,11 +254,17 @@
             </div>
             {% if prewarm_health %}
             <div class="stat-grid" style="margin-top:.75rem">
-                <div class="stat-box"><div class="v tabular">{{ prewarm_health['warmed_today'] }}</div><div class="l">Today</div></div>
-                <div class="stat-box"><div class="v tabular">{{ prewarm_health['used_mb_today'] }} MiB</div><div class="l">Cached</div></div>
-                <div class="stat-box"><div class="v tabular">{{ prewarm_health['queued'] }}</div><div class="l">{% if prewarm_health['active'] %}Active{% else %}Queued{% endif %}</div></div>
+                <div class="stat-box"><div class="v tabular" id="prewarm-today-val">{{ prewarm_health['warmed_today'] }}</div><div class="l">Today</div></div>
+                <div class="stat-box"><div class="v tabular" id="prewarm-cached-val">{{ prewarm_health['used_mb_today'] }} MiB</div><div class="l">Cached</div></div>
+                <div class="stat-box"><div class="v tabular" id="prewarm-queued-val">{{ prewarm_health['queued'] }}</div><div class="l" id="prewarm-queued-lbl">{% if prewarm_health['active'] %}Active{% else %}Queued{% endif %}</div></div>
             </div>
             {% endif %}
+            <div class="flex items-center justify-between gap-2 flex-wrap" style="margin-top:.75rem">
+                <button type="button" class="sess-btn" id="clear-prewarm-btn" onclick="clearPrewarm()">
+                    <i class="fa-solid fa-trash-can"></i> Clear Pre-Warm
+                </button>
+                <span class="hint flex items-center gap-1.5" style="font-size:.7rem" id="prewarm-active-txt">{% if prewarm_health and prewarm_health['active'] %}Warming: {{ prewarm_health['active'] }}{% endif %}</span>
+            </div>
         </div>
     </details>
 
@@ -271,17 +280,29 @@
         </summary>
         <div class="fold-body">
             <div class="tip-box" hidden>Caption-fixer bridge for your Media Manager bot. Only channels listed below can be written to.</div>
-            <div class="s-grid" style="align-items:end">
-                <label class="toggle-wrap" style="padding:.4rem 0">
-                    <input type="checkbox" class="toggle-input" id="library_enabled" {% if settings.library_enabled %}checked{% endif %}>
-                    <span class="toggle-track"></span>
-                    <span class="toggle-label"><strong>Enable Library bridge</strong></span>
-                </label>
-                <div>
-                    <label class="s-label" for="library_bridge_secret">Bridge secret</label>
-                    <input type="password" id="library_bridge_secret" class="s-input" autocomplete="new-password"
-                        placeholder="{% if settings.library_bridge_secret_set is defined and settings.library_bridge_secret_set %}•••••••• (leave blank to keep){% else %}Bridge secret{% endif %}">
+            <label class="toggle-wrap" style="margin-bottom:.75rem">
+                <input type="checkbox" class="toggle-input" id="library_enabled" {% if settings.library_enabled %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Enable Library bridge</strong></span>
+            </label>
+            <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="s-label" for="library_bridge_secret" style="margin-bottom:0">Bridge secret</label>
+                    <span id="library-secret-status" class="fold-pill {{ 'on' if settings.library_bridge_secret_set else '' }}">{{ 'Configured' if settings.library_bridge_secret_set else 'Not set' }}</span>
                 </div>
+                <div class="add-row">
+                    <div style="position:relative;flex:1;min-width:0">
+                        <input type="password" id="library_bridge_secret" class="s-input" autocomplete="new-password" style="padding-right:2.2rem"
+                            placeholder="{% if settings.library_bridge_secret_set %}•••••••• (leave blank to keep){% else %}Enter or generate secret{% endif %}">
+                        <button type="button" onclick="toggleBridgeSecretVisibility()" title="Show / hide secret"
+                            style="position:absolute;right:0.65rem;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-sec);cursor:pointer">
+                            <i class="fa-solid fa-eye" id="bridge-eye-icon"></i>
+                        </button>
+                    </div>
+                    <button type="button" class="add-btn" onclick="generateBridgeSecret()" title="Generate random secret"><i class="fa-solid fa-wand-magic-sparkles"></i> Gen</button>
+                    <button type="button" class="add-btn" onclick="copyBridgeSecret()" title="Copy secret"><i class="fa-regular fa-copy"></i></button>
+                </div>
+                <p class="hint mt-1" id="library-secret-hint">Leave blank on Save to keep your current secret. Use Gen + Copy when setting up your bot.</p>
             </div>
             <label class="s-label" style="margin-top:.85rem">Library channels</label>
             <div class="multi-list-items" id="library_channels_items">
@@ -451,6 +472,12 @@
                 <input type="number" id="approver_ids_new" class="s-input" placeholder="Numeric user ID"
                     onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('approver_ids')}">
                 <button class="add-btn" onclick="addItem('approver_ids')">+ Add</button>
+            </div>
+            <div class="flex items-center justify-between gap-2 flex-wrap" style="margin-top:.85rem">
+                <button type="button" class="sess-btn danger" id="clear-dl-links-btn" onclick="clearDlLinks()">
+                    <i class="fa-solid fa-trash-can"></i> Clear All Links
+                </button>
+                <span class="hint" id="dl-pooled-count"></span>
             </div>
         </div>
     </details>
@@ -878,17 +905,6 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
                 <div>
                     <label class="s-label" for="base_url">Base URL</label>
                     <input type="url" id="base_url" class="s-input" value="{{ settings.base_url }}" placeholder="https://your-domain.com">
-                </div>
-            </div>
-            <hr class="divider">
-            <div class="grid-2">
-                <div>
-                    <label class="s-label" for="upstream_repo">Upstream Repo</label>
-                    <input type="text" id="upstream_repo" class="s-input" value="{{ settings.upstream_repo }}" placeholder="https://github.com/user/repo">
-                </div>
-                <div>
-                    <label class="s-label" for="upstream_branch">Upstream Branch</label>
-                    <input type="text" id="upstream_branch" class="s-input" value="{{ settings.upstream_branch }}" placeholder="master">
                 </div>
             </div>
         </div>
@@ -1670,12 +1686,7 @@ async function clearBufferCache() {
         const data = await res.json();
         if (res.ok) {
             showToast(data.message || 'Chunk cache cleared.', 'success', 'Cleared');
-            const ramEl = document.getElementById('buffer-ram-val');
-            const diskEl = document.getElementById('buffer-disk-val');
-            const metaEl = document.getElementById('buffer-live-meta');
-            if (ramEl) ramEl.textContent = '0.0 MiB';
-            if (diskEl) diskEl.textContent = '0.0 MiB';
-            if (metaEl) metaEl.textContent = 'Chunk cache cleared.';
+            await pollSettingsLiveStats();
         } else {
             showToast(data.detail || 'Could not clear cache.', 'error', 'Error');
         }
@@ -1686,7 +1697,137 @@ async function clearBufferCache() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => { applyBufferProfile(); toggleBufferFields(); });
+async function clearPrewarm() {
+    const btn = document.getElementById('clear-prewarm-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/admin/prewarm/clear', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok) {
+            showToast(data.message || 'Pre-Warm cleared.', 'success', 'Cleared');
+            await pollSettingsLiveStats();
+        } else {
+            showToast(data.detail || 'Could not clear Pre-Warm.', 'error', 'Error');
+        }
+    } catch (err) {
+        showToast('Network error — could not reach server.', 'error', 'Error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function clearDlLinks() {
+    if (!confirm('Delete ALL pooled DL Channel posts and clear the DL Index?')) return;
+    const btn = document.getElementById('clear-dl-links-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/admin/dl/clear', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok) {
+            showToast(data.message || 'DL links cleared.', 'success', 'Cleared');
+            await pollSettingsLiveStats();
+        } else {
+            showToast(data.detail || 'Could not clear DL links.', 'error', 'Error');
+        }
+    } catch (err) {
+        showToast('Network error — could not reach server.', 'error', 'Error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function toggleBridgeSecretVisibility() {
+    const inp = document.getElementById('library_bridge_secret');
+    const icon = document.getElementById('bridge-eye-icon');
+    if (!inp) return;
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    if (icon) icon.className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+}
+
+function generateBridgeSecret() {
+    const inp = document.getElementById('library_bridge_secret');
+    if (!inp) return;
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    let out = '';
+    for (const b of bytes) out += chars[b % chars.length];
+    inp.value = out;
+    inp.type = 'text';
+    const icon = document.getElementById('bridge-eye-icon');
+    if (icon) icon.className = 'fa-solid fa-eye-slash';
+    showToast('Generated new secret — Copy it and tap Save.', 'info', 'Generated');
+}
+
+async function copyBridgeSecret() {
+    const inp = document.getElementById('library_bridge_secret');
+    const val = inp ? inp.value.trim() : '';
+    if (!val) {
+        showToast('Existing saved secret is hidden for security. Click Gen to create a new one, then Copy & Save.', 'info', 'Nothing to copy');
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(val);
+        showToast('Bridge secret copied to clipboard.', 'success', 'Copied');
+    } catch (e) {
+        inp.select();
+        document.execCommand?.('copy');
+        showToast('Bridge secret copied.', 'success', 'Copied');
+    }
+}
+
+function renderLiveStats(data) {
+    const b = data?.buffer;
+    if (b && b.cache) {
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        set('buffer-ram-val', ((b.cache.size_bytes || 0) / 1048576).toFixed(1) + ' MiB');
+        set('buffer-ram-lbl', 'RAM / ' + Math.round((b.cache.budget_bytes || 0) / 1048576) + ' MiB');
+        const d = b.cache.disk;
+        set('buffer-disk-val', d ? ((d.size_bytes || 0) / 1048576).toFixed(1) + ' MiB' : '0 MiB');
+        set('buffer-disk-lbl', d ? ('Disk / ' + Math.round((d.budget_bytes || 0) / 1048576) + ' MiB') : 'Disk off');
+        set('buffer-speed-val', (b.speed_mbps ?? 0) + ' Mbps');
+        set('buffer-speed-lbl', 'Speed (' + (b.speed_samples ?? 0) + ')');
+        set('buffer-rss-val', b.rss_mb ? (b.rss_mb + ' MiB') : '—');
+        set('buffer-rss-lbl', 'RSS · ' + (b.metrics?.floods_seen ?? 0) + ' floods');
+        const cooling = (b.cooling_clients && Object.keys(b.cooling_clients).length)
+            ? ' · Cooling: ' + JSON.stringify(b.cooling_clients) : '';
+        const diskHits = d ? (d.hits + ' disk') : '';
+        set('buffer-live-meta',
+            `Chunks: ${b.metrics?.chunks_fetched ?? 0} ok · ${b.metrics?.chunks_failed ?? 0} fail · ` +
+            `Cache hits: ${b.cache.hits ?? 0}/${diskHits} · ` +
+            `Shed: ${b.metrics?.workers_shed ?? 0} · Trims: ${b.metrics?.ram_trims ?? 0}${cooling}`
+        );
+    }
+    const pw = data?.prewarm;
+    if (pw) {
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        set('prewarm-today-val', pw.warmed_today ?? 0);
+        set('prewarm-cached-val', (pw.used_mb_today ?? 0) + ' MiB');
+        set('prewarm-queued-val', pw.queued ?? 0);
+        set('prewarm-queued-lbl', pw.active ? 'Active' : 'Queued');
+        set('prewarm-active-txt', pw.active ? ('Warming: ' + pw.active) : '');
+    }
+    const dlEl = document.getElementById('dl-pooled-count');
+    if (dlEl && data?.dl_pooled !== null && data?.dl_pooled !== undefined) {
+        dlEl.textContent = `${data.dl_pooled} pooled link${data.dl_pooled === 1 ? '' : 's'}`;
+    }
+}
+
+async function pollSettingsLiveStats() {
+    if (document.hidden) return;
+    try {
+        const res = await fetch('/api/admin/settings/live-stats', { cache: 'no-store' });
+        if (res.ok) renderLiveStats(await res.json());
+    } catch (e) {}
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    applyBufferProfile();
+    toggleBufferFields();
+    pollSettingsLiveStats();
+    setInterval(pollSettingsLiveStats, 4000);
+});
 
 async function saveSettings() {
     const btn       = document.getElementById('save-btn');
@@ -1747,8 +1888,8 @@ async function saveSettings() {
         fanart_shuffle:                document.getElementById('fanart_shuffle').checked,
         fanart_shuffle_interval:       parseInt(document.getElementById('fanart_shuffle_interval').value, 10) || 0,
         fanart_low_res_poster:         document.getElementById('fanart_low_res_poster').checked,
-        upstream_repo:                 document.getElementById('upstream_repo').value.trim(),
-        upstream_branch:               document.getElementById('upstream_branch').value.trim(),
+        upstream_repo:                 document.getElementById('upstream_repo')?.value?.trim(),
+        upstream_branch:               document.getElementById('upstream_branch')?.value?.trim(),
         auth_channels:                 collectList('auth_channels'),
         anime_channels:                collectAnimeChannels(),
         subscription:                  document.getElementById('subscription').checked,
@@ -1946,8 +2087,10 @@ function renderSettings(s) {
     applyBufferProfile();
     togglePosterProvider();
     toggleFanartShuffle();
-    document.getElementById('upstream_repo').value = s.upstream_repo || '';
-    document.getElementById('upstream_branch').value = s.upstream_branch || '';
+    const urEl = document.getElementById('upstream_repo');
+    if (urEl) urEl.value = s.upstream_repo || '';
+    const ubEl = document.getElementById('upstream_branch');
+    if (ubEl) ubEl.value = s.upstream_branch || '';
     document.getElementById('subscription_group_id').value = s.subscription_group_id || 0;
     document.getElementById('http_proxy_url').value = s.http_proxy_url || '';
     document.getElementById('mediaflow_proxy').checked = !!s.mediaflow_proxy;
@@ -1998,7 +2141,17 @@ function renderSettings(s) {
     }
     document.getElementById('dl_expire_days').value = (s.dl_expire_days ?? 0);
     document.getElementById('library_enabled').checked = !!s.library_enabled;
-    document.getElementById('library_bridge_secret').value = '';  // never re-fill the secret
+    const lbs = document.getElementById('library_bridge_secret');
+    if (lbs) {
+        lbs.value = '';  // never re-fill the secret
+        lbs.type = 'password';
+        lbs.placeholder = s.library_bridge_secret_set ? '•••••••• (leave blank to keep)' : 'Enter or generate secret';
+    }
+    const lbsBadge = document.getElementById('library-secret-status');
+    if (lbsBadge) {
+        lbsBadge.textContent = s.library_bridge_secret_set ? 'Configured' : 'Not set';
+        lbsBadge.classList.toggle('on', !!s.library_bridge_secret_set);
+    }
     rebuildSimpleList('library_channels_items', (Array.isArray(s.library_channels) ? s.library_channels : Object.keys(s.library_channels || {})).map(String), 'text', titles);
     toggleSkipDeleteField();
 

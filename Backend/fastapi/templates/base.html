@@ -488,9 +488,6 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
 .menu-row i { width: 1rem; text-align: center; color: var(--text-sec); }
 .menu-row.danger, .menu-row.danger i { color: var(--danger); }
 
-#update-banner { display: flex; align-items: center; gap: .85rem; margin-bottom: 1.5rem; padding: .85rem 1rem; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border)); background: color-mix(in srgb, var(--primary) 9%, var(--card)); }
-#update-banner[hidden] { display: none; }
-
 #toast-container { position: fixed; z-index: 9999; top: 16px; right: 16px; display: flex; flex-direction: column; gap: .5rem; pointer-events: none; }
 .toast {
     pointer-events: auto;
@@ -664,15 +661,6 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
 
 <div class="shell">
     <main class="w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-10 {{ 'pt-4 md:pt-10 pb-36 md:pb-14' if current_user else 'py-8' }} page-in">
-        {% if current_user %}
-        <div id="update-banner" hidden>
-            <span class="grid place-items-center w-9 h-9 shrink-0 rounded-full bg-primary text-on-primary"><i class="fa-solid fa-arrow-up text-sm"></i></span>
-            <div class="min-w-0 text-sm leading-snug">
-                <p class="font-medium">Version <span id="update-latest"></span> is available</p>
-                <p class="text-text-secondary">You are on <span id="update-current"></span>. Set the upstream repo and branch, then restart to update.</p>
-            </div>
-        </div>
-        {% endif %}
         {% block content %}{% endblock %}
     </main>
 </div>
@@ -845,24 +833,6 @@ document.getElementById('theme-cycle')?.addEventListener('click', () => {
     }
     check();
     setInterval(check, 60000);
-})();
-
-(function versionBanner() {
-    const banner = document.getElementById('update-banner');
-    async function check() {
-        try {
-            const res = await fetch('/api/admin/version');
-            if (!res.ok) return;
-            const d = (await res.json()).data || {};
-            if (d.update_available && d.latest) {
-                document.getElementById('update-latest').textContent = d.latest;
-                document.getElementById('update-current').textContent = d.current || '';
-                banner.hidden = false;
-            } else banner.hidden = true;
-        } catch (e) {}
-    }
-    check();
-    setInterval(check, 3600000);
 })();
 {% endif %}
 

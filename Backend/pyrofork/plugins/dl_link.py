@@ -953,6 +953,89 @@ async def _run_sweep() -> tuple[int, int]:
         return deleted, pruned
 
 
+async def dl_pooled_count() -> int | None:
+    coll = _dedupe_coll()
+    if coll is None:
+        return None
+    try:
+        if hasattr(coll, "count_documents"):
+            return int(await coll.count_documents({}))
+        n = 0
+        async for _ in coll.find({}):
+            n += 1
+        return n
+    except Exception:
+        return None
+
+
+async def clear_all_dl_links() -> dict:
+    """Delete all pooled DL posts in dl_channel_id and clear the dedupe index."""
+    async with _get_sweep_lock():
+        coll = _dedupe_coll()
+        dl_id = _dl_channel_id()
+        client = getattr(botmod, "StreamBot", None) or (
+            next(iter(botmod.multi_clients.values()), None)
+            if getattr(botmod, "multi_clients", None) else None
+        )
+        if coll is None:
+            return {"deleted_posts": 0, "cleared_docs": 0, "errors": 0}
+
+        msg_ids: list[int] = []
+        doc_ids: list = []
+        try:
+            async for doc in coll.find({}):
+                if doc.get("_id") is not None:
+                    doc_ids.append(doc["_id"])
+                if doc.get("msg_id"):
+                    msg_ids.append(int(doc["msg_id"]))
+        except Exception as e:
+            LOGGER.warning(f"[DL] clear_all scan failed: {e}")
+            return {"deleted_posts": 0, "cleared_docs": 0, "errors": 1}
+
+        deleted_posts = 0
+        errors = 0
+        if dl_id is not None and client is not None and msg_ids:
+            for i in range(0, len(msg_ids), 100):
+                chunk = msg_ids[i:i + 100]
+                try:
+                    await client.delete_messages(dl_id, chunk)
+                    deleted_posts += len(chunk)
+                except Exception as e:
+                    errors += 1
+                    LOGGER.warning(f"[DL] clear_all could not delete posts: {e}")
+
+        cleared_docs = 0
+        if hasattr(coll, "delete_many"):
+            try:
+                res = await coll.delete_many({})
+                cleared_docs = int(getattr(res, "deleted_count", len(doc_ids)))
+            except Exception:
+                cleared_docs = 0
+        else:
+            for did in doc_ids:
+                try:
+                    await coll.delete_one({"_id": did})
+                    cleared_docs += 1
+                except Exception:
+                    errors += 1
+
+        LOGGER.info(f"[DL] cleared {cleared_docs} index record(s), deleted {deleted_posts} channel post(s)")
+        return {"deleted_posts": deleted_posts, "cleared_docs": cleared_docs, "errors": errors}
+
+
+async def _dl_clear(client: Client, message: Message) -> None:
+    if await _require_token(message) is None:
+        return
+    res = await clear_all_dl_links()
+    await message.reply_text(
+        f"🧹 <b>DL links cleared</b>\n"
+        f"• Channel posts deleted: <b>{res['deleted_posts']}</b>\n"
+        f"• Index entries cleared: <b>{res['cleared_docs']}</b>",
+        quote=True,
+        parse_mode=enums.ParseMode.HTML,
+    )
+
+
 async def _dl_sweep(client: Client, message: Message) -> None:
     if await _require_token(message) is None:
         return
@@ -983,6 +1066,9 @@ async def dl_command(client: Client, message: Message):
     if args and args[0].lower() == "sweep":
         await _dl_sweep(client, message)
         return
+    if args and args[0].lower() == "clear":
+        await _dl_clear(client, message)
+        return
     if args and args[0].lower() in ("pin", "unpin"):
         await _dl_pin(client, message, args[0].lower() == "pin")
         return
@@ -993,6 +1079,7 @@ async def dl_command(client: Client, message: Message):
             "/dl list [name] (or /dllist) — browse the DL Index of pooled files.\n"
             "/dl pin — reply to a pooled file to protect it from expiry.\n"
             "/dl sweep — delete expired & orphaned DL Index entries now.\n"
+            "/dl clear (or /cleardl) — delete all pooled DL links.\n"
             "Tip: you don't need the command for new files — just send the file and "
             "I'll reply with the link automatically.",
             quote=True,
@@ -1009,6 +1096,11 @@ async def dl_list_command(client: Client, message: Message):
     _ensure_sweep()
     args = [a for a in (getattr(message, "command", None) or [])[1:] if a]
     await _dl_list(client, message, " ".join(args).strip())
+
+
+@Client.on_message(filters.command("cleardl") & filters.private, group=11)
+async def dl_clear_command(client: Client, message: Message):
+    await _dl_clear(client, message)
 
 
 #----- /check: Link Doctor — pre-flight diagnostics for a DM file

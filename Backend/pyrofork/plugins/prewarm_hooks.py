@@ -31,7 +31,26 @@ _planner = pw.WarmPlanner()
 _worker_task = None
 _cancel_current = False
 _current_item = None
+_warmed_keys: set = set()
+_MAX_TRACKED_KEYS = 8192
 STATS = {"last_warm_ts": 0.0, "warms_completed": 0}
+
+
+def clear_prewarm() -> dict:
+    """Cancel active/queued warms, reset prewarm stats, and evict prewarmed chunks."""
+    global _cancel_current
+    _cancel_current = True
+    dropped = _planner.reset()
+    STATS["last_warm_ts"] = 0.0
+    STATS["warms_completed"] = 0
+    keys = list(_warmed_keys)
+    _warmed_keys.clear()
+    freed_bytes = sb.get_cache().delete_many(keys) if keys else 0
+    return {
+        "dropped_queue": dropped,
+        "evicted_chunks": len(keys),
+        "freed_mb": round(freed_bytes / pw.MiB, 1),
+    }
 
 
 def _policy() -> pw.PrewarmPolicy:
@@ -167,10 +186,16 @@ async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tupl
 
     fetched = 0
     aborted = False
+    media_id = getattr(file_id, "media_id", None)
     for offset, part_count in plan:
         if _cancel_current or _real_stream_active():
             aborted = True
             break
+        if media_id is not None:
+            for idx_part in range(part_count):
+                if len(_warmed_keys) >= _MAX_TRACKED_KEYS:
+                    break
+                _warmed_keys.add((media_id, pw.CHUNK_SIZE, offset + idx_part * pw.CHUNK_SIZE))
         gen = await streamer.prefetch_stream(
             file_id=file_id, client_index=index, offset=offset,
             first_part_cut=0, last_part_cut=pw.CHUNK_SIZE,
@@ -228,6 +253,17 @@ async def prewarm_command(client: Client, message: Message):
         await message.reply_text(
             f"🛑 Pre-Warm cancelled ({dropped} queued item{'s' if dropped != 1 else ''} cleared).",
             quote=True,
+        )
+        return
+
+    if args and args[0] == "clear":
+        res = clear_prewarm()
+        await message.reply_text(
+            f"🧹 <b>Pre-Warm cleared</b>\n"
+            f"• Queue cleared: <b>{res['dropped_queue']}</b>\n"
+            f"• Freed: <b>{res['freed_mb']} MiB</b>",
+            quote=True,
+            parse_mode=enums.ParseMode.HTML,
         )
         return
 
@@ -308,3 +344,22 @@ async def prewarm_command(client: Client, message: Message):
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
+
+
+@Client.on_message(filters.command("clearprewarm") & filters.private, group=11)
+async def clear_prewarm_command(client: Client, message: Message):
+    from Backend.pyrofork.plugins import dl_link
+
+    user = message.from_user
+    user_id = user.id if user else message.chat.id
+    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
+    if await dl_link.resolve_token(user_id, user_name) is None:
+        return
+    res = clear_prewarm()
+    await message.reply_text(
+        f"🧹 <b>Pre-Warm cleared</b>\n"
+        f"• Queue cleared: <b>{res['dropped_queue']}</b>\n"
+        f"• Freed: <b>{res['freed_mb']} MiB</b>",
+        quote=True,
+        parse_mode=enums.ParseMode.HTML,
+    )

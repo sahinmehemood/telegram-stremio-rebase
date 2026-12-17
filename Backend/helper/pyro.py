@@ -342,6 +342,9 @@ commands = [
     BotCommand("dllist", "🗂 Browse pooled DL files"),
     BotCommand("prewarm", "🔥 Pre-warm a file's chunks"),
     BotCommand("check", "🩺 Pre-flight check for a file's link"),
+    BotCommand("clearcache", "🧹 Clear streaming chunk cache"),
+    BotCommand("clearprewarm", "🗑 Clear pre-warm queue & data"),
+    BotCommand("cleardl", "🗑 Clear all pooled DL links"),
 ]
 
 

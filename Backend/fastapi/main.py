@@ -113,6 +113,9 @@ from Backend.fastapi.routes.api_routes import (
     update_request_api,
     update_settings_api,
     clear_buffer_cache_api,
+    clear_prewarm_api,
+    clear_dl_links_api,
+    get_settings_live_stats_api,
     update_subscription_plan_api,
     update_token_cf_api,
     update_token_limits_api,
@@ -168,8 +171,6 @@ except Exception:
 @app.on_event("startup")
 async def _startup():
     asyncio.create_task(decay_client_failures())
-    from Backend.helper.version_check import version_check_loop
-    asyncio.create_task(version_check_loop())
 
 
 #----- Streaming and Stremio routers
@@ -710,6 +711,21 @@ async def update_settings(payload: dict, _: bool = Depends(require_auth)):
 @app.post("/api/admin/buffer/clear-cache")
 async def clear_buffer_cache(_: bool = Depends(require_auth)):
     return await clear_buffer_cache_api()
+
+
+@app.post("/api/admin/prewarm/clear")
+async def clear_prewarm(_: bool = Depends(require_auth)):
+    return await clear_prewarm_api()
+
+
+@app.post("/api/admin/dl/clear")
+async def clear_dl_links(_: bool = Depends(require_auth)):
+    return await clear_dl_links_api()
+
+
+@app.get("/api/admin/settings/live-stats")
+async def settings_live_stats(_: bool = Depends(require_auth)):
+    return await get_settings_live_stats_api()
 
 
 @app.post("/api/admin/settings/formatter-preview")

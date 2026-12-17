@@ -494,6 +494,22 @@ class DiskTier:
                 self._drop(name)
             self._save(force=True)
 
+    def delete_many(self, keys) -> int:
+        if not keys:
+            return 0
+        with self._lock:
+            self._ensure_loaded()
+            freed = 0
+            for key in keys:
+                name = self._name_for(key)
+                meta = self._index.get(name)
+                if meta is not None:
+                    freed += meta[0]
+                    self._drop(name)
+            if freed:
+                self._save(force=True)
+            return freed
+
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             return {
@@ -619,6 +635,20 @@ class ChunkCache:
         self._size = 0
         if self._disk is not None:
             self._disk.clear()
+
+    def delete_many(self, keys) -> int:
+        if not keys:
+            return 0
+        freed = 0
+        for key in keys:
+            data = self._entries.pop(key, None)
+            if data is not None:
+                n = len(data)
+                self._size -= n
+                freed += n
+        if self._disk is not None:
+            freed += self._disk.delete_many(keys)
+        return freed
 
     def _evict(self, spill: bool = True) -> None:
         for key, data in self._pop_over_budget():
