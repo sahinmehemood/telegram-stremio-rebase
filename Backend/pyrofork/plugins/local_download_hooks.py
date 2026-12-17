@@ -158,7 +158,7 @@ def _current_msg_states(msg: Optional[Message]) -> tuple[bool, str]:
             cd = str(getattr(btn, "callback_data", "") or "")
             if txt.startswith("✓ Saved") or txt.startswith("✓ Queued"):
                 saved = True
-            if cd.startswith(("dlact:wm:", "dlact:wb:")) and txt != "⚡ Warm":
+            if cd.startswith(("dlact:wm:", "dlact:wb:")) and txt not in ("⚡ Warm", "⚡Warm"):
                 warm_label = txt
     return saved, warm_label
 
@@ -234,7 +234,7 @@ def build_single_dl_markup(
     row = []
     vlc = _vlc_single_url(token, encoded, name, active_route)
     if vlc:
-        row.append(InlineKeyboardButton("▶ VLC", url=vlc))
+        row.append(InlineKeyboardButton("▶VLC", url=vlc))
     mx = _mx_pro_url(token, encoded, name, active_route)
     if mx:
         row.append(InlineKeyboardButton("▶ MX", url=mx))
@@ -244,7 +244,7 @@ def build_single_dl_markup(
         else:
             row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sv:{int(chat_id)}:{int(msg_id)}"))
     if getattr(settings, "prewarm_enabled", False):
-        lbl = warm_label or ("⚡ On" if warmed else "⚡ Warm")
+        lbl = warm_label or ("⚡ On" if warmed else "⚡Warm")
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wm:{int(chat_id)}:{int(msg_id)}"))
     rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None:
@@ -266,7 +266,7 @@ def build_batch_dl_markup(
     row = []
     vlc = _vlc_playlist_url(token, batch_id, active_route)
     if vlc:
-        row.append(InlineKeyboardButton("▶ VLC", url=vlc))
+        row.append(InlineKeyboardButton("▶VLC", url=vlc))
     mx = _mx_playlist_url(token, batch_id, active_route)
     if mx:
         row.append(InlineKeyboardButton("☰ Eps", url=mx))
@@ -276,7 +276,7 @@ def build_batch_dl_markup(
         else:
             row.append(InlineKeyboardButton("↓ Save", callback_data=f"dlact:sb:{batch_id}"))
     if getattr(settings, "prewarm_enabled", False) and batch_id:
-        lbl = warm_label or ("⚡ On" if warmed else "⚡ Warm")
+        lbl = warm_label or ("⚡ On" if warmed else "⚡Warm")
         row.append(InlineKeyboardButton(lbl, callback_data=f"dlact:wb:{batch_id}"))
     rt = _route_toggle_meta(active_route, compact=True)
     if rt is not None and batch_id:
@@ -298,7 +298,7 @@ def build_saved_dl_markup(
     row = []
     vlc = _vlc_single_url(token, encoded, name, active_route)
     if vlc:
-        row.append(InlineKeyboardButton("▶ VLC", url=vlc))
+        row.append(InlineKeyboardButton("▶VLC", url=vlc))
     mx = _mx_pro_url(token, encoded, name, active_route)
     if mx:
         row.append(InlineKeyboardButton("▶ MX", url=mx))
@@ -402,7 +402,7 @@ async def _run_download(item: DownloadItem) -> None:
         await _notify_dm(
             item.reply_chat_id,
             item.reply_msg_id,
-            f"💾 <b>Already on disk</b> · <code>{escape(item.name)}</code>\n\n{_format_links_html(links)}",
+            f"<blockquote expandable>💾 <b>Already on disk</b> · <b>{escape(item.name)}</b>\n\n{_format_links_html(links)}</blockquote>",
         )
         return
 
@@ -602,8 +602,8 @@ async def _run_download(item: DownloadItem) -> None:
 
     links = _build_links_for_item(item.token, item.encoded, item.name)
     saved_text = (
-        f"💾 <b>Saved to storage</b> · <b>{escape(item.name)}</b> · <b>{human_size(written)}</b>\n\n"
-        f"{_format_links_html(links)}\n\n"
+        f"<blockquote expandable>💾 <b>Saved to storage</b> · <b>{escape(item.name)}</b> · <b>{human_size(written)}</b>\n\n"
+        f"{_format_links_html(links)}</blockquote>\n\n"
         "<i>Streaming from disk · zero Telegram fetch</i>"
     )
     saved_markup = build_saved_dl_markup(
@@ -1009,8 +1009,9 @@ async def local_download_command(client: Client, message: Message):
                 enc = await encode_string(payload)
             links = _build_links_for_item(token, enc, name)
             await message.reply_text(
-                f"💾 <b>Already saved locally</b> · <code>{escape(name)}</code> · <b>{dl_link.human_size(size)}</b>\n\n"
-                f"{_format_links_html(links)}",
+                f"<blockquote expandable>💾 <b>Already saved locally</b> · <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
+                f"{_format_links_html(links)}</blockquote>\n\n"
+                "<i>Streaming from disk · zero Telegram fetch</i>",
                 quote=True,
                 parse_mode=enums.ParseMode.HTML,
                 disable_web_page_preview=True,
@@ -1330,7 +1331,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     return
                 live_s, _ = _current_msg_states(msg)
                 live_rt = _current_msg_route(msg)
-                lbl = "⚡ On" if job.get("state") == "ready" else ("⚡ Warm" if job.get("state") == "stopped" else "⚡ …")
+                lbl = "⚡ On" if job.get("state") == "ready" else ("⚡Warm" if job.get("state") == "stopped" else "⚡ …")
                 try:
                     await msg.edit_reply_markup(build_single_dl_markup(
                         chat_id, msg_id, saved=(live_s or cur_saved), warm_label=lbl,
@@ -1375,8 +1376,8 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
                 is_pinned = bool(doc and doc.get("pinned"))
                 new_text = (
-                    f"💾 <b>Saved to storage</b> · <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
-                    f"{_format_links_html(links)}\n\n"
+                    f"<blockquote expandable>💾 <b>Saved to storage</b> · <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
+                    f"{_format_links_html(links)}</blockquote>\n\n"
                     "<i>Streaming from disk · zero Telegram fetch</i>"
                 )
                 markup = build_saved_dl_markup(
@@ -1387,10 +1388,8 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 if str(chat_id).startswith("-100"):
                     new_text = dl_link._format_pool_reply(name, size, links, already_pooled=True)
                 else:
-                    new_text = (
-                        f"📄 <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
-                        f"{_format_links_html(links)}\n\n"
-                        "<i>Userbot stream · keep link private</i>"
+                    new_text = dl_link._format_single_reply(
+                        name, size, links, "Userbot stream · keep link private",
                     )
                 is_ready = (await ls.get_ready_file(chat_id, msg_id)) is not None
                 markup = build_single_dl_markup(
@@ -1500,7 +1499,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 live_s, _ = _current_msg_states(msg)
                 live_rt = _current_msg_route(msg)
                 st = job.get("state")
-                lbl = "⚡ On" if st == "ready" else ("⚡ Warm" if st == "stopped" else f"⚡ {job['done']}/{job['total']}")
+                lbl = "⚡ On" if st == "ready" else ("⚡Warm" if st == "stopped" else f"⚡ {job['done']}/{job['total']}")
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
                         batch_id, saved=(live_s or cur_saved), warm_label=lbl,

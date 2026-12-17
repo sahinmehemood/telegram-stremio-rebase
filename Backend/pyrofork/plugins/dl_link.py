@@ -227,15 +227,20 @@ def _pool_bot_count() -> int:
     return max(1, len(getattr(botmod, "multi_clients", None) or {}))
 
 
+def _format_single_reply(name: str, size: int, link, footer_note: str) -> str:
+    links_html = _format_links_block(link) if isinstance(link, list) else f"<code>{link}</code>"
+    return (
+        f"<blockquote expandable>📄 <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
+        f"{links_html}</blockquote>\n\n"
+        f"<i>{footer_note}</i>"
+    )
+
+
 def _format_pool_reply(name: str, size: int, link, already_pooled: bool) -> str:
     bots = _pool_bot_count()
     verb = "Already in" if already_pooled else "Copied to"
-    links_html = _format_links_block(link) if isinstance(link, list) else f"<code>{link}</code>"
-    return (
-        f"📄 <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
-        f"{links_html}\n\n"
-        f"<i>{verb} DL Channel · bot pool ({bots} bot{'s' if bots != 1 else ''}, userbot not used)</i>"
-    )
+    note = f"{verb} DL Channel · bot pool ({bots} bot{'s' if bots != 1 else ''}, userbot not used)"
+    return _format_single_reply(name, size, link, note)
 
 
 def _pool_copy_error_reply(exc: Exception) -> str:
@@ -766,10 +771,8 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     if dl_id is not None:
         reply_body = _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
     else:
-        reply_body = (
-            f"📄 <b>{escape(info['name'])}</b> · <b>{human_size(info['size'])}</b>\n\n"
-            f"{_format_links_block(info['links'])}\n\n"
-            "<i>Userbot stream · keep link private</i>"
+        reply_body = _format_single_reply(
+            info["name"], info["size"], info["links"], "Userbot stream · keep link private",
         )
     sent_msg = await _reply_with_safe_markup(message, reply_body, markup=markup)
     if window.get("held") or window.get("flushed"):
@@ -901,9 +904,7 @@ async def send_link(client: Client, message: Message, target: Message,
     )
     await _reply_with_safe_markup(
         message,
-        f"📄 <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
-        f"{_format_links_block(links)}\n\n"
-        "<i>Userbot stream · keep link private</i>",
+        _format_single_reply(name, size, links, "Userbot stream · keep link private"),
         markup=markup,
     )
 

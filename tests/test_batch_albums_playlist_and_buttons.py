@@ -194,13 +194,13 @@ async def main():
     markup = batch_kw.get("reply_markup")
     assert markup is not None and len(markup.inline_keyboard) == 1
     btn_texts = [btn.text for btn in markup.inline_keyboard[0]]
-    assert btn_texts == ["▶ VLC", "☰ Eps", "↓ Save", "⚡ Warm", "⇄ LAN"], btn_texts
+    assert btn_texts == ["▶VLC", "☰ Eps", "↓ Save", "⚡Warm", "⇄ LAN"], btn_texts
     assert all(len(btn.callback_data.encode("utf-8")) <= 64 for btn in markup.inline_keyboard[0] if btn.callback_data)
 
     # Extract batch_id from ☰ Eps URL and hit FastAPI hosted playlist & launcher routes
     import re
     ep_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "☰ Eps"), "")
-    vlc_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "▶ VLC"), "")
+    vlc_btn_url = next((b.url for b in markup.inline_keyboard[0] if b.text == "▶VLC"), "")
     m = re.search(r"/dl/TOK111/mx-playlist/([A-Za-z0-9]+)", ep_btn_url or "")
     assert m, ep_btn_url
     batch_id = m.group(1)
@@ -242,6 +242,7 @@ async def main():
 
     await local_download_hooks.dlact_callback(client, _CQ(111, "dlact:rt:-100999000111:501:lan", single_msg))
     assert "http://192.168.1.50:8000/dl/TOK111/" in single_msg.text
+    assert "<blockquote expandable>" in single_msg.text
     assert answers[-1][0] == "Route: LAN"
 
     batch_msg = _Msg(201)
@@ -281,14 +282,14 @@ async def main():
     assert answers[-1][0] == "Route: TAILNET"
     assert any(b.text == "⚡ On" for b in batch_msg.reply_markup.inline_keyboard[0])
 
-    # Verify ☰ Eps + ▶ VLC URL button presence & single-file 5-button row (▶ VLC | ▶ MX | ↓ Save | ⚡ Warm | ⇄ TS)
+    # Verify ☰ Eps + ▶VLC URL button presence & single-file 5-button row (▶VLC | ▶ MX | ↓ Save | ⚡Warm | ⇄ TS)
     assert any(b.text == "☰ Eps" and "/dl/TOK111/mx-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
-    assert any(b.text == "▶ VLC" and "/dl/TOK111/vlc-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
+    assert any(b.text == "▶VLC" and "/dl/TOK111/vlc-playlist/" in (b.url or "") for b in markup.inline_keyboard[0])
     single_mk = local_download_hooks.build_single_dl_markup(
         -100999000111, 501, active_route="lan", token="TOK111", encoded="ENC_SINGLE", name="Ep1.mkv"
     )
-    assert [b.text for b in single_mk.inline_keyboard[0]] == ["▶ VLC", "▶ MX", "↓ Save", "⚡ Warm", "⇄ TS"]
-    assert any(b.text == "▶ VLC" and "/dl/TOK111/vlc/" in (b.url or "") for b in single_mk.inline_keyboard[0])
+    assert [b.text for b in single_mk.inline_keyboard[0]] == ["▶VLC", "▶ MX", "↓ Save", "⚡Warm", "⇄ TS"]
+    assert any(b.text == "▶VLC" and "/dl/TOK111/vlc/" in (b.url or "") for b in single_mk.inline_keyboard[0])
     assert any(b.text == "▶ MX" and "/dl/TOK111/mx/" in (b.url or "") for b in single_mk.inline_keyboard[0])
     # Verify single-file Option 1 ⚡ Warm -> ⚡ … -> ⚡ On + silent completion + live toast
     s_warm_msg = _Msg(299)
@@ -401,7 +402,7 @@ async def main():
     assert any(getattr(b, "text", "") == "⇄ TS" for b in edited_mk.inline_keyboard[0])
     assert any(getattr(b, "text", "") == "📌 Pinned ✓" for b in edited_mk.inline_keyboard[0])
     assert any(getattr(b, "text", "") == "▶ MX" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
-    assert any(getattr(b, "text", "") == "▶ VLC" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
+    assert any(getattr(b, "text", "") == "▶VLC" and "route=lan" in (b.url or "") for b in edited_mk.inline_keyboard[0])
 
     # Verify multi-chunk (1/2 + 2/2) batch route switch edits EVERY chunk cleanly!
     big_anchor = _Msg(400)
