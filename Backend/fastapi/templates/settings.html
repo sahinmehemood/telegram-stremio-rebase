@@ -488,7 +488,7 @@
         </summary>
         <div class="fold-body">
             <div class="tip-box" hidden>DM files copy here and stream via the bot pool (Userbot never streams). All bots must be admin on this channel. Forward a post to the bot for its ID; pin files with <code>/dl pin</code>.</div>
-            <div class="s-grid">
+            <div class="grid-2">
                 <div>
                     <label class="s-label" for="dl_channel_id">Channel ID</label>
                     <div class="multi-item">
@@ -511,28 +511,27 @@
                 </div>
             </div>
 
-            <div class="s-grid" style="margin-top:.85rem">
-                <div>
-                    <label class="s-label" for="lan_base_url">Home LAN Base URL</label>
-                    <div class="add-row" style="margin-top:0">
-                        <input type="url" id="lan_base_url" class="s-input"
-                            placeholder="http://192.168.x.x:8000"
-                            value="{{ settings.lan_base_url or '' }}">
-                        <button type="button" class="add-btn" id="detect-lan-btn" onclick="detectLanUrl()" title="Detect Wi-Fi IP">
-                            <i class="fa-solid fa-wifi"></i> Detect
-                        </button>
-                    </div>
-                </div>
-                <div>
-                    <label class="s-label" for="lan_mode">Streaming Route (/dl &amp; Stremio)</label>
-                    <select id="lan_mode" class="s-input">
-                        <option value="tailnet" {% if (settings.lan_mode or 'tailnet') == 'tailnet' %}selected{% endif %}>Tailnet only (default)</option>
-                        <option value="lan" {% if settings.lan_mode == 'lan' %}selected{% endif %}>Home LAN only</option>
-                        <option value="both" {% if settings.lan_mode == 'both' %}selected{% endif %}>Both (LAN + Tailnet)</option>
-                    </select>
+            <div style="margin-top:.85rem">
+                <label class="s-label" for="lan_base_url">Home LAN Base URL</label>
+                <div class="add-row" style="margin-top:0">
+                    <input type="url" id="lan_base_url" class="s-input"
+                        placeholder="http://192.168.x.x:8000"
+                        value="{{ settings.lan_base_url or '' }}">
+                    <button type="button" class="add-btn" id="detect-lan-btn" onclick="detectLanUrl()" title="Detect Wi-Fi IP">
+                        <i class="fa-solid fa-wifi"></i> Detect
+                    </button>
                 </div>
             </div>
-            <p class="hint mt-1">Toggle quickly from Telegram with <code>/lan on</code>, <code>/lan off</code>, or <code>/lan both</code>.</p>
+
+            <div style="margin-top:.85rem">
+                <label class="s-label" for="lan_mode">Streaming Route (/dl &amp; Stremio)</label>
+                <select id="lan_mode" class="s-input">
+                    <option value="tailnet" {% if (settings.lan_mode or 'tailnet') == 'tailnet' %}selected{% endif %}>Tailnet only (default)</option>
+                    <option value="lan" {% if settings.lan_mode == 'lan' %}selected{% endif %}>Home LAN only</option>
+                    <option value="both" {% if settings.lan_mode == 'both' %}selected{% endif %}>Both (LAN + Tailnet)</option>
+                </select>
+                <p class="hint mt-1">Telegram toggle: <code>/lan on</code> · <code>/lan off</code> · <code>/lan both</code></p>
+            </div>
 
             <label class="s-label" style="margin-top:.9rem">Authorized User IDs</label>
             <div class="multi-list-items" id="approver_ids_items">
@@ -1182,7 +1181,7 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
         </summary>
         <div class="fold-body">
             <div class="tip-box" hidden>Mount at <code id="webdav-url-hint">/webdav/&lt;API_TOKEN&gt;/</code> (<code>Movies/</code> &amp; <code>TV Shows/</code>). Leave credentials blank to disable Basic auth.</div>
-            <div class="s-grid">
+            <div class="grid-2">
                 <div>
                     <label class="s-label" for="webdav_user">Username</label>
                     <input type="text" id="webdav_user" class="s-input" value="{{ settings.webdav_user | default('', true) }}" placeholder="Optional" autocomplete="off" spellcheck="false">

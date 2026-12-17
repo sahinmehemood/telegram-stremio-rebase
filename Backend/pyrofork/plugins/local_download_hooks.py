@@ -1571,6 +1571,9 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 batch_id, saved=cur_saved, warm_label=cur_warm_label, active_route=target_rt, token=token,
             )
 
+            target_chat = int(doc.get("msg_chat_id") or msg.chat.id)
+            stored_ids = [int(x) for x in (doc.get("msg_ids") or []) if int(x or 0) > 0]
+
             async def _edit_chunk(target_mid: int, chunk_text: str, chunk_mk):
                 if int(target_mid or 0) == int(getattr(msg, "id", 0) or -1):
                     try:
@@ -1587,20 +1590,21 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     return int(target_mid or 0)
                 try:
                     await client.edit_message_text(
-                        chat_id=msg.chat.id, message_id=int(target_mid), text=chunk_text,
+                        chat_id=target_chat, message_id=int(target_mid), text=chunk_text,
                         parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
                         reply_markup=chunk_mk,
                     )
-                except Exception:
+                except Exception as exc1:
                     if chunk_mk is not None:
                         await client.edit_message_text(
-                            chat_id=msg.chat.id, message_id=int(target_mid), text=chunk_text,
+                            chat_id=target_chat, message_id=int(target_mid), text=chunk_text,
                             parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
                             reply_markup=_strip_url_buttons(chunk_mk),
                         )
+                    elif "MESSAGE_NOT_MODIFIED" not in str(exc1):
+                        LOGGER.warning(f"[DLACT] edit chunk {target_mid} failed: {exc1}")
                 return int(target_mid)
 
-            stored_ids = [int(x) for x in (doc.get("msg_ids") or []) if int(x or 0) > 0]
             if not stored_ids:
                 # Legacy batch without tracked chunk IDs: edit the triggered message with its matching chunk
                 try:
