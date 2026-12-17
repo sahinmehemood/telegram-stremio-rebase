@@ -588,27 +588,6 @@
                     placeholder="https://.../upi-qr.png">
             </div>
 
-            <!-- Approver IDs -->
-            <label class="s-label">APPROVER_IDS
-                <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                    — Telegram user IDs allowed to approve subscriptions</span>
-            </label>
-            <div class="multi-list-items" id="approver_ids_items">
-                {% for uid in settings.approver_ids %}
-                <div class="multi-item">
-                    <input type="number" class="s-input" value="{{ uid }}" data-list="approver_ids">
-                    <button class="remove-btn" onclick="removeItem(this)" title="Remove">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                </div>
-                {% endfor %}
-            </div>
-            <div class="add-row">
-                <input type="number" id="approver_ids_new" class="s-input"
-                    placeholder="Telegram user ID (numeric)"
-                    onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('approver_ids')}">
-                <button class="add-btn" onclick="addItem('approver_ids')">+ Add Approver</button>
-            </div>
         </div>
     </div>
 
@@ -776,19 +755,26 @@
         </div>
         <p id="buffer-estimate" style="font-size:0.8rem;color:var(--text-sec);margin-top:0.7rem"></p>
         {% if buffer_health and buffer_health.policy %}
-        <p style="font-size:0.8rem;color:var(--text-sec);margin-top:0.4rem">
+        <p id="buffer-live-stats" style="font-size:0.8rem;color:var(--text-sec);margin-top:0.4rem">
             Live: profile <strong>{{ buffer_health['policy']['profile'] }}</strong> ·
             speed EWMA <strong>{{ buffer_health['speed_mbps'] }} Mbps</strong> ({{ buffer_health['speed_samples'] }} samples) ·
-            cache <strong>{{ (buffer_health['cache']['size_bytes'] / 1048576) | round(1) }} / {{ (buffer_health['cache']['budget_bytes'] / 1048576) | round(0) }} MiB</strong>
+            RAM cache <strong>{{ (buffer_health['cache']['size_bytes'] / 1048576) | round(1) }} / {{ (buffer_health['cache']['budget_bytes'] / 1048576) | round(0) }} MiB</strong>
             ({{ buffer_health['cache']['hits'] }} hits / {{ buffer_health['cache']['misses'] }} misses)
             {% if buffer_health['cache']['disk'] %}· disk <strong>{{ (buffer_health['cache']['disk']['size_bytes'] / 1048576) | round(1) }} / {{ (buffer_health['cache']['disk']['budget_bytes'] / 1048576) | round(0) }} MiB</strong>
             ({{ buffer_health['cache']['disk']['entries'] }} chunks, {{ buffer_health['cache']['disk']['hits'] }} hits){% endif %}
-            {% if buffer_health['dc_speed_entries'] %}· DC speeds tracked for {{ buffer_health['dc_speed_entries'] }} client/DC pairs{% endif %} ·
+            {% if buffer_health['dc_speed_entries'] %}· DC speeds: {{ buffer_health['dc_speed_entries'] }} pairs{% endif %}
+            {% if buffer_health['rss_mb'] %}· process RSS <strong>{{ buffer_health['rss_mb'] }} MiB</strong>{% endif %}
+            {% if buffer_health['cooling_clients'] %}· cooling bots: {{ buffer_health['cooling_clients'] }}{% endif %} ·
             chunks fetched {{ buffer_health['metrics']['chunks_fetched'] }}, failed {{ buffer_health['metrics']['chunks_failed'] }},
-            floods {{ buffer_health['metrics']['floods_seen'] }}, workers shed {{ buffer_health['metrics']['workers_shed'] }},
-            stalls {{ buffer_health['metrics']['stall_timeouts'] }}
+            floods {{ buffer_health['metrics']['floods_seen'] }}, shed {{ buffer_health['metrics']['workers_shed'] }},
+            stalls {{ buffer_health['metrics']['stall_timeouts'] }}, RAM trims {{ buffer_health['metrics'].get('ram_trims', 0) }}
         </p>
         {% endif %}
+        <div style="margin-top:0.75rem">
+            <button type="button" class="sess-btn" id="clear-buffer-cache-btn" onclick="clearBufferCache()">
+                <i class="fa-solid fa-broom"></i> Clear Chunk Cache
+            </button>
+        </div>
     </div>
 </div>
 
@@ -797,10 +783,9 @@
     <h2><i class="fa-solid fa-fire"></i> Pre-Warm</h2>
     <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
         <i class="fa-solid fa-circle-info"></i>
-        Fetches the start (and end) of files into the streaming cache <strong>before</strong> you press play —
-        the next episode while you watch, files landing in the DL Channel, and new channel posts.
-        Runs only while nothing is playing, one file at a time, inside a hard daily budget.
-        <strong>Off by default</strong>: pre-warming spends bandwidth and battery ahead of need.
+        Reply <code>/prewarm</code> to any file in bot DM to fetch its head and tail chunks
+        into the streaming cache before you play (chunks only — no TMDB or background auto-warming).
+        Yields automatically whenever a real stream starts.
     </p>
     <div class="s-grid">
         <div>
@@ -809,56 +794,28 @@
                 <input type="checkbox" class="toggle-input" id="prewarm_enabled"
                     {% if settings.prewarm_enabled %}checked{% endif %}>
                 <span class="toggle-track"></span>
-                <span class="toggle-label">Enable background pre-warming</span>
+                <span class="toggle-label">Enable manual /prewarm command</span>
             </label>
         </div>
         <div>
-            <label class="s-label" for="prewarm_profile">Profile</label>
-            <select id="prewarm_profile" class="s-input">
-                <option value="lite" {% if settings.prewarm_profile == 'lite' %}selected{% endif %}>Lite — 8 MB head only</option>
-                <option value="balanced" {% if settings.prewarm_profile == 'balanced' %}selected{% endif %}>Balanced — 24 MB head + 8 MB tail</option>
-                <option value="aggressive" {% if settings.prewarm_profile == 'aggressive' %}selected{% endif %}>Aggressive — next episode (almost) whole</option>
-                <option value="smart" {% if settings.prewarm_profile == 'smart' %}selected{% endif %}>Smart — balanced, backs off on floods / low memory</option>
-            </select>
+            <label class="s-label" for="prewarm_head_mb">Head chunks (MB)</label>
+            <input type="number" id="prewarm_head_mb" class="s-input" min="1" max="256"
+                value="{{ settings.prewarm_head_mb if settings.prewarm_head_mb is not none else 24 }}">
+            <p class="s-help">Start of file to cache for instant playback start.</p>
         </div>
         <div>
-            <label class="s-label" for="prewarm_trigger_pct">Next-episode trigger (%)</label>
-            <input type="number" id="prewarm_trigger_pct" class="s-input" min="10" max="95"
-                value="{{ settings.prewarm_trigger_pct if settings.prewarm_trigger_pct is not none else 70 }}">
-            <p class="s-help">Warm the next episode once you've watched this much of the current one.</p>
-        </div>
-        <div>
-            <label class="s-label" for="prewarm_episodes_ahead">Episodes ahead</label>
-            <input type="number" id="prewarm_episodes_ahead" class="s-input" min="1" max="2"
-                value="{{ settings.prewarm_episodes_ahead if settings.prewarm_episodes_ahead is not none else 1 }}">
-        </div>
-        <div>
-            <label class="s-label" for="prewarm_mb_per_file">Per-file cap (MB, aggressive)</label>
-            <input type="number" id="prewarm_mb_per_file" class="s-input" min="16" max="4096"
-                value="{{ settings.prewarm_mb_per_file if settings.prewarm_mb_per_file is not none else 256 }}">
-            <p class="s-help">Only used by the aggressive profile's whole-episode warms.</p>
-        </div>
-        <div>
-            <label class="s-label" for="prewarm_daily_budget_mb">Daily budget (MB)</label>
-            <input type="number" id="prewarm_daily_budget_mb" class="s-input" min="0" max="102400"
-                value="{{ settings.prewarm_daily_budget_mb if settings.prewarm_daily_budget_mb is not none else 2048 }}">
-            <p class="s-help">Hard stop for all pre-warming each day. 0 disables warming.</p>
-        </div>
-        <div>
-            <label class="s-label" for="prewarm_only_charging">Only while charging</label>
-            <label class="toggle-wrap">
-                <input type="checkbox" class="toggle-input" id="prewarm_only_charging"
-                    {% if settings.prewarm_only_charging %}checked{% endif %}>
-                <span class="toggle-track"></span>
-                <span class="toggle-label">Pause pre-warming on battery</span>
-            </label>
+            <label class="s-label" for="prewarm_tail_mb">Tail chunks (MB)</label>
+            <input type="number" id="prewarm_tail_mb" class="s-input" min="0" max="128"
+                value="{{ settings.prewarm_tail_mb if settings.prewarm_tail_mb is not none else 8 }}">
+            <p class="s-help">End of file to cache for instant MX Player / Stremio seeking (0 = head only).</p>
         </div>
     </div>
     {% if prewarm_health %}
     <p style="font-size:0.78rem;color:var(--text-sec);margin-top:0.75rem">
-        Today: <strong>{{ prewarm_health['used_mb_today'] }} / {{ prewarm_health['budget_mb'] }} MB</strong> used ·
-        <strong>{{ prewarm_health['warmed_today'] }}</strong> files warmed ·
+        Today: <strong>{{ prewarm_health['warmed_today'] }}</strong> files warmed ·
+        <strong>{{ prewarm_health['used_mb_today'] }} MiB</strong> cached ·
         <strong>{{ prewarm_health['queued'] }}</strong> queued
+        {% if prewarm_health['active'] %} · active: <strong>{{ prewarm_health['active'] }}</strong>{% endif %}
     </p>
     {% endif %}
 </div>
@@ -894,6 +851,27 @@
     <input type="number" id="dl_expire_days" class="s-input" min="0" max="3650"
         value="{{ settings.dl_expire_days if settings.dl_expire_days is not none else 0 }}">
     <p class="s-help">Pooled files older than this are deleted from the channel by a daily sweep. 0 = keep forever. Pinned files (📌 via /dl pin) never expire.</p>
+
+    <label class="s-label" style="margin-top:1rem">AUTHORIZED USER IDS (DUAL ACCOUNTS &amp; APPROVERS)
+        <span style="font-weight:400;text-transform:none;letter-spacing:0">
+            — Telegram numeric user IDs allowed to use /dl, /prewarm, /start (owner-only mode) and approve subscriptions</span>
+    </label>
+    <div class="multi-list-items" id="approver_ids_items">
+        {% for uid in settings.approver_ids %}
+        <div class="multi-item">
+            <input type="number" class="s-input" value="{{ uid }}" data-list="approver_ids">
+            <button class="remove-btn" onclick="removeItem(this)" title="Remove">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="add-row">
+        <input type="number" id="approver_ids_new" class="s-input"
+            placeholder="Telegram user ID (numeric)"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('approver_ids')}">
+        <button class="add-btn" onclick="addItem('approver_ids')">+ Add User ID</button>
+    </div>
 </div>
 
 <!-- ── Library ────────────────────────────────────────────────────── -->
@@ -1960,6 +1938,26 @@ function updateBufferEstimate() {
     const c = parseInt(document.getElementById('buffer_cache_mb').value, 10) || 0;
     el.textContent = `≈ ${r} MiB read-ahead · ${w} workers across your bot clients · ${c} MiB chunk cache`;
 }
+async function clearBufferCache() {
+    const btn = document.getElementById('clear-buffer-cache-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/admin/buffer/clear-cache', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok) {
+            showToast(data.message || 'Chunk cache cleared.', 'success', 'Cleared');
+            const liveEl = document.getElementById('buffer-live-stats');
+            if (liveEl) liveEl.textContent = 'Live: cache cleared (0.0 MiB in RAM / 0.0 MiB on disk).';
+        } else {
+            showToast(data.detail || 'Could not clear cache.', 'error', 'Error');
+        }
+    } catch (err) {
+        showToast('Network error — could not reach server.', 'error', 'Error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => { applyBufferProfile(); toggleBufferFields(); });
 
 async function saveSettings() {
@@ -2057,12 +2055,8 @@ async function saveSettings() {
         buffer_stall_timeout:          parseInt(document.getElementById('buffer_stall_timeout').value, 10) || 90,
         buffer_seek_burst:             document.getElementById('buffer_seek_burst').checked,
         prewarm_enabled:               document.getElementById('prewarm_enabled').checked,
-        prewarm_profile:               document.getElementById('prewarm_profile').value,
-        prewarm_trigger_pct:           parseInt(document.getElementById('prewarm_trigger_pct').value, 10) || 70,
-        prewarm_episodes_ahead:        parseInt(document.getElementById('prewarm_episodes_ahead').value, 10) || 1,
-        prewarm_mb_per_file:           parseInt(document.getElementById('prewarm_mb_per_file').value, 10) || 256,
-        prewarm_daily_budget_mb:       parseInt(document.getElementById('prewarm_daily_budget_mb').value, 10) || 0,
-        prewarm_only_charging:         document.getElementById('prewarm_only_charging').checked,
+        prewarm_head_mb:               parseInt(document.getElementById('prewarm_head_mb').value, 10) || 24,
+        prewarm_tail_mb:               parseInt(document.getElementById('prewarm_tail_mb').value, 10) || 0,
         dl_channel_id:                 (function(){const el=document.getElementById('dl_channel_id');return el.dataset.id||extractChannelId(el.value.trim());})(),
         dl_expire_days:                parseInt(document.getElementById('dl_expire_days').value, 10) || 0,
         library_enabled:               document.getElementById('library_enabled').checked,
@@ -2215,12 +2209,8 @@ function renderSettings(s) {
     document.getElementById('buffer_seek_burst').checked = (s.buffer_seek_burst ?? true);
     document.getElementById('flood_alert_enabled').checked = !!s.flood_alert_enabled;
     document.getElementById('prewarm_enabled').checked = !!s.prewarm_enabled;
-    document.getElementById('prewarm_profile').value = (s.prewarm_profile ?? 'smart');
-    document.getElementById('prewarm_trigger_pct').value = (s.prewarm_trigger_pct ?? 70);
-    document.getElementById('prewarm_episodes_ahead').value = (s.prewarm_episodes_ahead ?? 1);
-    document.getElementById('prewarm_mb_per_file').value = (s.prewarm_mb_per_file ?? 256);
-    document.getElementById('prewarm_daily_budget_mb').value = (s.prewarm_daily_budget_mb ?? 2048);
-    document.getElementById('prewarm_only_charging').checked = !!s.prewarm_only_charging;
+    document.getElementById('prewarm_head_mb').value = (s.prewarm_head_mb ?? 24);
+    document.getElementById('prewarm_tail_mb').value = (s.prewarm_tail_mb ?? 8);
     toggleBufferFields();
     applyBufferProfile();
     togglePosterProvider();

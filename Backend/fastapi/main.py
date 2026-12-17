@@ -112,6 +112,7 @@ from Backend.fastapi.routes.api_routes import (
     update_media_api,
     update_request_api,
     update_settings_api,
+    clear_buffer_cache_api,
     update_subscription_plan_api,
     update_token_cf_api,
     update_token_limits_api,
@@ -704,6 +705,11 @@ async def get_settings(_: bool = Depends(require_auth)):
 @app.put("/api/admin/settings")
 async def update_settings(payload: dict, _: bool = Depends(require_auth)):
     return await update_settings_api(payload)
+
+
+@app.post("/api/admin/buffer/clear-cache")
+async def clear_buffer_cache(_: bool = Depends(require_auth)):
+    return await clear_buffer_cache_api()
 
 
 @app.post("/api/admin/settings/formatter-preview")

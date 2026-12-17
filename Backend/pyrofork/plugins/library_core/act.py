@@ -12,22 +12,20 @@ from __future__ import annotations
 
 import time
 
+from Backend.helper.metadata.common import extract_default_id
+
 from .intake import validate_decision
 from .render import RenderError, render_caption, validate_rendering
 
 
-async def run_act(decision, *, reads, writer, dry_run=False,
-                  episode_meta_getter=None):
+async def run_act(decision, *, reads, writer, dry_run=False):
     """Run the act for one raw decision dict.
 
-    reads: ReadSurface-shaped (fetch_post + harvest source client).
+    reads: ReadSurface-shaped (harvest source client).
     writer: CaptionWriter-shaped (edit_caption).
-    episode_meta_getter: optional async (item) -> {"title", ...}
-    local-only lookup (design §5, episode_meta.py); consulted ONLY
-    when the decision omits the episode title. Read-only, no
-    network; a miss renders without the title segment (§13.3).
-    Returns {ok, outcome, caption, timings, reasons?/error?}.
-    Outcomes: edited | already_matches | flood_wait | failed | refused.
+    Returns {ok, outcome, kind, caption, timings, reasons?/error?}.
+    Outcomes: edited | already_matches | would_edit | flood_wait | failed | refused.
+    Kinds: new | already | overwritten.
     """
     timings = {}
     started = time.perf_counter()
@@ -56,22 +54,20 @@ async def run_act(decision, *, reads, writer, dry_run=False,
     part = None
     if facts["part"].get("position") in ("front", "end"):
         part = facts["part"].get("index")
-    # Design §5 episode title: the decision's inline fact first;
-    # only when it is absent, the local sources (episode_meta.py —
-    # stored series doc, then the provider cache; read-only).
-    episode_title = item.get("episode_title")
-    if not episode_title and episode_meta_getter is not None:
-        try:
-            meta = await episode_meta_getter(item)
-        except Exception:
-            meta = None
-        episode_title = (meta or {}).get("title") or None
+    quality = item.get("quality") or facts.get("quality")
+    if not quality:
+        timings["render_ms"] = (time.perf_counter() - t0) * 1000.0
+        timings["total_ms"] = (time.perf_counter() - started) * 1000.0
+        return {"ok": False, "outcome": "failed", "caption": None,
+                "error": "no quality supplied in decision or readable from file metadata",
+                "timings": timings}
+    is_zip = item["is_zip"] if "is_zip" in item else bool(facts.get("is_zip"))
     try:
         caption = render_caption(
             name=item["name"], media_type=item["media_type"], slot=slot,
-            ids=item["ids"], quality=facts["quality"],
+            ids=item["ids"], quality=quality,
             preserve_tokens=item.get("preserve_tokens") or (),
-            episode_title=episode_title, part=part,
+            part=part, is_zip=is_zip,
             year=item.get("year"), stamp=item.get("stamp"))
         ok, error, _proof = validate_rendering(
             caption, media_type=item["media_type"], slot=slot,
@@ -85,14 +81,15 @@ async def run_act(decision, *, reads, writer, dry_run=False,
     timings["render_ms"] = (time.perf_counter() - t0) * 1000.0
 
     # Compare against the LIVE caption.
-    if caption == facts["caption"] and not item.get("overwrite"):
+    if caption == facts["caption"]:
         timings["total_ms"] = (time.perf_counter() - started) * 1000.0
-        return {"ok": True, "outcome": "already_matches", "caption": caption,
-                "timings": timings}
+        return {"ok": True, "outcome": "already_matches", "kind": "already",
+                "caption": caption, "timings": timings}
+    kind = "overwritten" if (item.get("overwrite") or extract_default_id(facts["caption"])) else "new"
     if dry_run:
         timings["total_ms"] = (time.perf_counter() - started) * 1000.0
-        return {"ok": True, "outcome": "would_edit", "caption": caption,
-                "timings": timings}
+        return {"ok": True, "outcome": "would_edit", "kind": kind,
+                "caption": caption, "timings": timings}
 
     # ONE Telegram edit — the whole act.
     t0 = time.perf_counter()
@@ -106,5 +103,8 @@ async def run_act(decision, *, reads, writer, dry_run=False,
     if not result.get("ok"):
         return {"ok": False, "outcome": "failed", "caption": caption,
                 "error": result.get("error"), "timings": timings}
-    return {"ok": True, "outcome": "edited", "caption": caption,
-            "timings": timings}
+    if result.get("not_modified"):
+        return {"ok": True, "outcome": "already_matches", "kind": "already",
+                "caption": caption, "timings": timings}
+    return {"ok": True, "outcome": "edited", "kind": kind,
+            "caption": caption, "timings": timings}

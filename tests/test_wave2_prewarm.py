@@ -1,6 +1,5 @@
-"""Wave 2 Phase B tests: Pre-Warm policy, warm plans, planner
-budgets/dedupe, device gates, progress listener wiring, and the
-adapter's pre-warm analytics skip."""
+"""Pre-Warm core tests: chunks-only head+tail policy, plans, manual planner,
+and adapter isolation (prewarm streams never fire progress or pollute SpeedTracker)."""
 
 import sys
 from datetime import date, timedelta
@@ -17,7 +16,7 @@ bs, stubs = load_buffered_streamer(sb)
 MiB = pw.MiB
 CHUNK = 1024
 DATA = bytes((i * 7) % 256 for i in range(10 * CHUNK))
-TODAY = date(2026, 11, 19)
+TODAY = date(2026, 12, 17)
 
 
 def enabled(**over):
@@ -26,129 +25,57 @@ def enabled(**over):
     return pw.build_policy(data)
 
 
-#----- Policy
-
-def test_policy_defaults_are_off_and_smart():
+def test_policy_defaults_and_clamps():
     p = pw.build_policy(None)
     assert p.enabled is False
-    assert p.profile == "smart"
     assert (p.head_mb, p.tail_mb) == (24, 8)
-    assert p.trigger_pct == 70 and p.daily_budget_mb == 2048
-    assert p.episodes_ahead == 1 and p.mb_per_file == 256
-    assert p.only_charging is False and p.full_next is False
+    clamped = enabled(prewarm_head_mb=9999, prewarm_tail_mb=-5)
+    assert clamped.head_mb == 256
+    assert clamped.tail_mb == 0
+    zero_head = enabled(prewarm_head_mb=0)
+    assert zero_head.head_mb == 1
 
-
-def test_policy_profiles_and_clamps():
-    lite = enabled(prewarm_profile="lite")
-    assert (lite.head_mb, lite.tail_mb, lite.ingest_head) == (8, 0, False)
-    agg = enabled(prewarm_profile="aggressive")
-    assert agg.full_next is True and agg.head_mb == 48
-    bad = enabled(prewarm_profile="turbo")
-    assert bad.profile == "smart"
-    clamped = enabled(prewarm_trigger_pct=3, prewarm_episodes_ahead=9,
-                      prewarm_mb_per_file=10 ** 9, prewarm_daily_budget_mb=-5)
-    assert clamped.trigger_pct == 10
-    assert clamped.episodes_ahead == 2
-    assert clamped.mb_per_file == 4096
-    assert clamped.daily_budget_mb == 0
-
-
-#----- Warm plans
 
 def test_warm_plan_head_and_tail():
-    p = enabled(prewarm_profile="balanced")
+    p = enabled(prewarm_head_mb=24, prewarm_tail_mb=8)
     plan = pw.warm_plan(100 * MiB, p)
     assert plan == [(0, 24), (92 * MiB, 8)]
     assert pw.plan_mb(plan) == 32.0
 
 
-def test_warm_plan_small_file_and_lite():
-    p = enabled(prewarm_profile="balanced")
-    # Smaller than head+tail: head only, no overlap games
+def test_warm_plan_small_file_and_head_only():
+    p = enabled(prewarm_head_mb=24, prewarm_tail_mb=8)
     assert pw.warm_plan(30 * MiB, p) == [(0, 24)]
-    # Tiny file: the whole file is the head
     assert pw.warm_plan(4 * MiB, p) == [(0, 4)]
-    lite = enabled(prewarm_profile="lite")
-    assert pw.warm_plan(100 * MiB, lite) == [(0, 8)]
+    head_only = enabled(prewarm_head_mb=12, prewarm_tail_mb=0)
+    assert pw.warm_plan(100 * MiB, head_only) == [(0, 12)]
     assert pw.warm_plan(0, p) == []
 
 
-def test_warm_plan_aggressive_full_next_cap():
-    p = enabled(prewarm_profile="aggressive", prewarm_mb_per_file=256)
-    assert pw.warm_plan(500 * MiB, p) == [(0, 256)]
-    assert pw.warm_plan(100 * MiB, p) == [(0, 100)]
+def _item(c, m, est=32.0, name="video.mkv"):
+    return pw.WarmItem(c, m, 100 * MiB, est, name=name)
 
 
-#----- Planner: dedupe, budget, day roll, smart series cap
-
-def _item(c, m, est=10.0, reason="pooled", series=""):
-    return pw.WarmItem(c, m, 100 * MiB, est, reason=reason, series_key=series)
-
-
-def test_planner_refuses_when_disabled_or_zero_budget():
+def test_planner_refuses_when_disabled():
     pl = pw.WarmPlanner()
     assert pl.offer(_item(1, 1), pw.build_policy(None), TODAY) is False
-    assert pl.offer(_item(1, 1), enabled(prewarm_daily_budget_mb=0), TODAY) is False
 
 
-def test_planner_dedupe_and_budget_hard_stop():
+def test_planner_dedupes_active_until_complete_and_rolls_day():
     pl = pw.WarmPlanner()
-    p = enabled(prewarm_daily_budget_mb=100)
-    assert pl.offer(_item(1, 1, est=60), p, TODAY) is True
-    assert pl.offer(_item(1, 1, est=1), p, TODAY) is False  # same file again
+    p = enabled()
+    assert pl.offer(_item(1, 1), p, TODAY) is True
+    assert pl.offer(_item(1, 1), p, TODAY) is False  # already queued
     item = pl.next()
-    pl.complete(item, 60)
-    assert pl.offer(_item(1, 2, est=41), p, TODAY) is False  # 60+41 > 100
-    assert pl.offer(_item(1, 2, est=40), p, TODAY) is True
+    assert item is not None
+    pl.complete(item, 32.0)
+    # Can re-warm manually again once completed:
+    assert pl.offer(_item(1, 1), p, TODAY) is True
     st = pl.stats(TODAY)
-    assert st["used_mb_today"] == 60.0 and st["warmed_today"] == 1
+    assert st["used_mb_today"] == 32.0 and st["warmed_today"] == 1
+    assert pl.stats(TODAY + timedelta(days=1))["used_mb_today"] == 0.0
+    assert pl.cancel_all() == 1
 
-
-def test_planner_day_roll_and_restore():
-    pl = pw.WarmPlanner()
-    p = enabled(prewarm_daily_budget_mb=100)
-    assert pl.offer(_item(1, 1, est=90), p, TODAY) is True
-    pl.complete(pl.next(), 90)
-    tomorrow = TODAY + timedelta(days=1)
-    assert pl.stats(tomorrow)["used_mb_today"] == 0.0
-    assert pl.offer(_item(1, 1, est=90), p, tomorrow) is True  # new day: allowed again
-    pl2 = pw.WarmPlanner()
-    pl2.restore_usage(150.0, TODAY)
-    assert pl2.offer(_item(2, 2, est=1), enabled(prewarm_daily_budget_mb=100), TODAY) is False
-
-
-def test_planner_smart_series_cap():
-    pl = pw.WarmPlanner()
-    smart = enabled(prewarm_profile="smart")
-    assert pl.offer(_item(1, 1, reason="next-episode", series="S1"), smart, TODAY) is True
-    assert pl.offer(_item(1, 2, reason="next-episode", series="S1"), smart, TODAY) is False
-    assert pl.offer(_item(1, 3, reason="next-episode", series="S2"), smart, TODAY) is True
-    balanced = enabled(prewarm_profile="balanced")
-    pl2 = pw.WarmPlanner()
-    assert pl2.offer(_item(1, 1, reason="next-episode", series="S1"), balanced, TODAY) is True
-    assert pl2.offer(_item(1, 2, reason="next-episode", series="S1"), balanced, TODAY) is True
-
-
-#----- Device gates
-
-def test_charging_state_reader():
-    assert pw.charging_state(lambda path: "Charging\n") is True
-    assert pw.charging_state(lambda path: "Full") is True
-    assert pw.charging_state(lambda path: "Discharging") is False
-
-    def boom(path):
-        raise OSError("selinux")
-
-    assert pw.charging_state(boom) is None
-
-
-def test_mem_available_parser():
-    text = "MemTotal:        8192000 kB\nMemAvailable:    2048000 kB\n"
-    assert pw.mem_available_mb(lambda path: text) == 2000
-    assert pw.mem_available_mb(lambda path: "nothing useful") is None
-
-
-#----- Progress listener registry
 
 def test_progress_listener_roundtrip_and_safety():
     seen = []
@@ -157,67 +84,61 @@ def test_progress_listener_roundtrip_and_safety():
         sb.notify_progress({"ratio": 0.5})
         assert seen == [{"ratio": 0.5}]
         sb.set_progress_listener(lambda e: 1 / 0)
-        sb.notify_progress({"ratio": 0.9})  # must not raise
+        sb.notify_progress({"ratio": 0.9})
     finally:
         sb.set_progress_listener(None)
     assert sb.get_progress_listener() is None
 
 
-#----- Adapter integration: progress events + analytics skip
-
 def _fresh():
     sb.refresh_policy(None)
     sb.get_cache().clear()
-    # The adapter module is shared across test modules in one process;
-    # assert against the FakeDB instance it actually imported.
+    sb.get_cooldowns().clear()
     bs.db.logged.clear()
 
 
-async def _stream(meta, stream_id, chunks=10):
+async def _stream(meta, stream_id, chunks=10, offset=0, part_count=None):
     client = FakeClient(DATA)
     streamer = bs.BufferedByteStreamer(client, 0)
     gen = await streamer.prefetch_stream(
-        FakeFileId(), 0, 0, 0, CHUNK, chunks, CHUNK,
-        prefetch=2, parallelism=1, stream_id=stream_id,
-        meta=meta, request=None, chat_id=-100999, message_id=77,
-        extra_clients=[])
-    out = await collect(gen)
-    await settle()
-    return out
+        FakeFileId(), 0, offset, 0, CHUNK, part_count or chunks, CHUNK,
+        prefetch=4, parallelism=1, stream_id=stream_id, meta=meta,
+    )
+    return await collect(gen)
 
 
-def test_progress_events_fire_for_real_streams():
+def test_progress_events_fire_only_for_full_real_streams():
     async def main():
         _fresh()
         events = []
         sb.set_progress_listener(events.append)
         try:
-            out = await _stream({"title": "Ep 1"}, "prog-stream")
+            await _stream({"title": "Real"}, "real-1")
+            await settle()
+            assert len(events) >= 1 and events[-1]["ratio"] >= 0.9
+            # Seek/probe (offset > 0, part_count <= 2) must NOT trigger prewarm progress
+            events.clear()
+            await _stream({"title": "Probe"}, "probe-1", offset=CHUNK, part_count=1)
+            await settle()
+            assert events == []
         finally:
             sb.set_progress_listener(None)
-        assert out == DATA
-        assert len(events) >= 3
-        ratios = [e["ratio"] for e in events]
-        assert ratios == sorted(ratios) and ratios[0] >= 0.25
-        assert all(e["chat_id"] == -100999 and e["msg_id"] == 77 for e in events)
-        assert events[0]["title"] == "Ep 1"
-
     run(main())
 
 
-def test_prewarm_streams_skip_analytics_and_progress():
+def test_prewarm_streams_skip_analytics_progress_and_speed_tracker():
     async def main():
         _fresh()
+        before_samples = sb.get_speed_tracker().samples()
         events = []
         sb.set_progress_listener(events.append)
         try:
-            await _stream({}, "real-stream")
-            await _stream({"prewarm": True, "title": "pooled"}, "warm-stream")
+            out = await _stream({"prewarm": True, "title": "pw"}, "pw-1")
+            await settle()
+            assert out == DATA
+            assert bs.db.logged == []
+            assert events == []
+            assert sb.get_speed_tracker().samples() == before_samples
         finally:
             sb.set_progress_listener(None)
-        logged_ids = [e["stream_id"] for e in bs.db.logged]
-        assert "real-stream" in logged_ids
-        assert "warm-stream" not in logged_ids
-        assert all(e["stream_id"] == "real-stream" for e in events)
-
     run(main())

@@ -22,9 +22,10 @@ async def send_start_message(client: Client, message: Message):
         base_url = SettingsManager.current().base_url
         addon_url = f"{base_url}/stremio/manifest.json"
 
-        #----- No subscription mode: owner-only, single personal token
+        #----- No subscription mode: owner + configured approvers get personal token
         if not SettingsManager.current().subscription:
-            if user_id != Telegram.OWNER_ID:
+            approvers = SettingsManager.current().approver_ids or []
+            if user_id != Telegram.OWNER_ID and user_id not in approvers:
                 return
             user_name = (message.from_user.first_name or message.from_user.username or f"User {user_id}") if message.from_user else f"Chat {user_id}"
             try:

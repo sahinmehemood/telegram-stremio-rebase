@@ -170,11 +170,23 @@ def validate_decision(raw):
             if season is not None:
                 reasons.append("season/episode on a movie decision: movie decisions take no season/episode")
         elif kind == "absolute":
-            if slot.get("absolute") is None:
-                reasons.append("cannot determine the slot: an absolute decision needs an absolute number")
+            abs_val = _coerce_int(slot.get("absolute"))
+            if abs_val is None or not 1 <= abs_val <= 100000:
+                reasons.append("cannot determine the slot: an absolute decision needs an integer absolute number (1..100000)")
+            else:
+                slot = {"kind": "absolute", "absolute": abs_val}
         elif kind in ("se", "special"):
-            if slot.get("episode") is None:
-                reasons.append("cannot determine the slot: a seasoned decision needs both a season and an episode")
+            s_val = _coerce_int(slot.get("season"))
+            e_val = _coerce_int(slot.get("episode"))
+            if kind == "special" and s_val is None:
+                s_val = 0
+            if s_val is None or not 0 <= s_val <= 1000:
+                reasons.append("cannot determine the slot: a seasoned decision needs a season (0..1000)")
+            elif e_val is None or not 1 <= e_val <= 100000:
+                reasons.append("cannot determine the slot: a seasoned decision needs an episode (1..100000)")
+            else:
+                slot = {"kind": "special" if s_val == 0 else "se",
+                        "season": s_val, "episode": e_val}
         else:
             reasons.append(f"unknown slot kind: {kind!r}")
 
@@ -184,11 +196,31 @@ def validate_decision(raw):
         reasons.append("media_type is required: one of anime / donghua / tv / cartoon / movie, carried inline")
     elif media_type not in ("anime", "donghua", "tv", "cartoon", "movie"):
         reasons.append(f"media_type {media_type!r} is not a known type (anime / donghua / tv / cartoon / movie)")
-    if not is_movie and slot is not None and slot.get("kind") != "movie":
-        if ids.get("tmdb") is None and ids.get("imdb") is None:
-            reasons.append("a non-movie decision needs ids.tmdb or ids.imdb inline")
+    if ids.get("tmdb") is None and ids.get("imdb") is None:
+        reasons.append("every decision needs ids.tmdb or ids.imdb inline for stamping")
     if not is_movie and slot is None:
         reasons.append("cannot determine the slot: a non-movie decision needs a season and an episode, or an absolute number")
+
+    quality = raw.get("quality")
+    if quality is not None:
+        if not isinstance(quality, str) or not quality.strip():
+            reasons.append(f"quality must be a non-empty string (got {quality!r})")
+            quality = None
+        else:
+            q_low = quality.strip().lower()
+            quality = "4K" if q_low in ("2160p", "2160", "4k") else quality.strip()
+
+    is_zip = raw.get("is_zip")
+    if is_zip is not None and not isinstance(is_zip, bool):
+        reasons.append(f"is_zip must be a boolean (got {is_zip!r})")
+
+    preserve_tokens = None
+    if raw.get("preserve_tokens") is not None:
+        pt = raw.get("preserve_tokens")
+        if not isinstance(pt, (list, tuple)):
+            reasons.append(f"preserve_tokens must be a list of strings (got {pt!r})")
+        else:
+            preserve_tokens = [str(t).strip() for t in pt if str(t).strip()]
 
     if reasons:
         return None, reasons
@@ -206,14 +238,12 @@ def validate_decision(raw):
         item["year"] = year
     if numbering is not None:
         item["numbering"] = numbering
-    if raw.get("episode_title"):
-        item["episode_title"] = str(raw["episode_title"])
-    if raw.get("episode_overview"):
-        item["episode_overview"] = str(raw["episode_overview"])
-    if raw.get("episode_released"):
-        item["episode_released"] = str(raw["episode_released"])
-    if raw.get("preserve_tokens"):
-        item["preserve_tokens"] = list(raw["preserve_tokens"])
+    if quality is not None:
+        item["quality"] = quality
+    if is_zip is not None:
+        item["is_zip"] = is_zip
+    if preserve_tokens:
+        item["preserve_tokens"] = preserve_tokens
     return item, []
 
 

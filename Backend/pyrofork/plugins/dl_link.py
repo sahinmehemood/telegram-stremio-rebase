@@ -565,7 +565,7 @@ async def send_link(client: Client, message: Message, target: Message) -> None:
 
     await message.reply_text(
         "🔗 <b>Your stream / download link</b>\n\n"
-        f"📄 <code>{name}</code> ({human_size(size)})\n\n"
+        f"📄 <code>{escape(name)}</code> ({human_size(size)})\n\n"
         f"<code>{link}</code>\n\n"
         "Works in browsers and players (VLC, MX Player, mpv). "
         "Keep it private — it carries your personal token.",
@@ -820,22 +820,20 @@ async def _sweep_loop() -> None:
         await asyncio.sleep(86400)
 
 
-async def _run_sweep() -> None:
+async def _run_sweep() -> tuple[int, int]:
     coll = _dedupe_coll()
     dl_id = _dl_channel_id()
     if coll is None or dl_id is None:
-        return
+        return 0, 0
     docs = []
     try:
         async for doc in coll.find({}):
             docs.append(doc)
-            if len(docs) >= 1000:
-                break
     except Exception:
-        return
+        return 0, 0
     client = getattr(botmod, "StreamBot", None)
     if client is None:
-        return
+        return 0, 0
     days = 0
     try:
         days = int(getattr(SettingsManager.current(), "dl_expire_days", 0) or 0)
@@ -844,43 +842,78 @@ async def _run_sweep() -> None:
 
     deleted = 0
     ids = expired_msg_ids(docs, days, time.time())
+    gone_ids = set()
     if ids:
-        id_set = set(ids)
-        try:
-            await client.delete_messages(dl_id, ids)
+        for i in range(0, len(ids), 100):
+            batch = ids[i:i + 100]
+            try:
+                await client.delete_messages(dl_id, batch)
+                gone_ids.update(batch)
+            except Exception as e:
+                LOGGER.warning(f"[DL] sweep could not delete expired posts: {e}")
+        if gone_ids:
             for d in docs:
-                if d.get("msg_id") and int(d["msg_id"]) in id_set:
-                    await coll.delete_one({"_id": d["_id"]})
-            deleted = len(ids)
-        except Exception as e:
-            LOGGER.warning(f"[DL] sweep could not delete expired posts: {e}")
+                if d.get("msg_id") and int(d["msg_id"]) in gone_ids:
+                    try:
+                        await coll.delete_one({"_id": d["_id"]})
+                        deleted += 1
+                    except Exception:
+                        pass
 
-    # Orphan pruning: an index row whose channel post is gone would
-    # hand out dead links — drop the row (the file re-pools on its
-    # next DM). Only a definitively empty/media-less post counts;
-    # network errors skip the entry.
+    # Orphan pruning: check up to 500 posts in batches of 100.
     pruned = 0
-    gone_ids = set(ids)
-    for d in docs[:200]:
-        if not d.get("msg_id") or int(d["msg_id"]) in gone_ids:
-            continue
+    check_docs = [
+        d for d in docs
+        if d.get("msg_id") and int(d["msg_id"]) not in gone_ids
+    ][:500]
+    for i in range(0, len(check_docs), 100):
+        chunk = check_docs[i:i + 100]
+        chunk_ids = [int(d["msg_id"]) for d in chunk]
         try:
-            msg = await client.get_messages(dl_id, int(d["msg_id"]))
+            msgs = await client.get_messages(dl_id, chunk_ids)
         except Exception:
             continue
-        gone = (msg is None or getattr(msg, "empty", False)
-                or (getattr(msg, "document", None) is None
-                    and getattr(msg, "video", None) is None))
-        if gone:
-            try:
-                await coll.delete_one({"_id": d["_id"]})
-                pruned += 1
-            except Exception:
-                pass
+        if not isinstance(msgs, (list, tuple)):
+            msgs = [msgs]
+        by_id = {getattr(m, "id", None): m for m in msgs if m is not None}
+        for d, mid in zip(chunk, chunk_ids):
+            msg = by_id.get(mid)
+            gone = (msg is None or getattr(msg, "empty", False)
+                    or (getattr(msg, "document", None) is None
+                        and getattr(msg, "video", None) is None))
+            if gone:
+                try:
+                    await coll.delete_one({"_id": d["_id"]})
+                    pruned += 1
+                except Exception:
+                    pass
     if deleted or pruned:
         LOGGER.info(
             f"[DL] index sweep: deleted {deleted} expired post(s), "
             f"pruned {pruned} orphan entr{'y' if pruned == 1 else 'ies'}")
+    return deleted, pruned
+
+
+async def _dl_sweep(client: Client, message: Message) -> None:
+    user = message.from_user
+    user_id = user.id if user else message.chat.id
+    user_name = (user.first_name or user.username or f"User {user_id}") if user else f"User {user_id}"
+    if await resolve_token(user_id, user_name) is None:
+        return
+    if _dl_channel_id() is None:
+        await message.reply_text(
+            "DL sweep needs pool mode — set a DL Channel in Settings first.",
+            quote=True,
+        )
+        return
+    deleted, pruned = await _run_sweep()
+    await message.reply_text(
+        f"🧹 <b>DL Index sweep done</b>\n"
+        f"• Expired deleted: <b>{deleted}</b>\n"
+        f"• Orphans pruned: <b>{pruned}</b>",
+        quote=True,
+        parse_mode=enums.ParseMode.HTML,
+    )
 
 
 #----- /dl: reply to any file in this chat to get (or re-get) its link
@@ -891,6 +924,9 @@ async def dl_command(client: Client, message: Message):
     if args and args[0].lower() == "list":
         await _dl_list(client, message, " ".join(args[1:]).strip())
         return
+    if args and args[0].lower() == "sweep":
+        await _dl_sweep(client, message)
+        return
     if args and args[0].lower() in ("pin", "unpin"):
         await _dl_pin(client, message, args[0].lower() == "pin")
         return
@@ -898,8 +934,9 @@ async def dl_command(client: Client, message: Message):
     if target is None or media_of(target) is None:
         await message.reply_text(
             "Reply to a file in this chat with /dl and I'll give you its stream link.\n"
-            "/dl list [name] — browse the DL Index of pooled files.\n"
+            "/dl list [name] (or /dllist) — browse the DL Index of pooled files.\n"
             "/dl pin — reply to a pooled file to protect it from expiry.\n"
+            "/dl sweep — delete expired & orphaned DL Index entries now.\n"
             "Tip: you don't need the command for new files — just send the file and "
             "I'll reply with the link automatically.",
             quote=True,
@@ -909,6 +946,13 @@ async def dl_command(client: Client, message: Message):
         await send_link(client, message, target)
     except Exception as e:
         LOGGER.warning(f"[DL] /dl failed for message {target.id}: {e}")
+
+
+@Client.on_message(filters.command("dllist") & filters.private, group=11)
+async def dl_list_command(client: Client, message: Message):
+    _ensure_sweep()
+    args = [a for a in (getattr(message, "command", None) or [])[1:] if a]
+    await _dl_list(client, message, " ".join(args).strip())
 
 
 #----- /check: Link Doctor — pre-flight diagnostics for a DM file
@@ -934,10 +978,9 @@ async def _probe_first_chunk(file_id, chat_id: int, msg_id: int,
                              client=None, client_index: int = 0):
     """Time-to-first-chunk through the real buffer engine -> (ms, mbps).
 
-    Runs one 1 MiB part through BufferedByteStreamer on `client` (the
-    userbot by default; a pool bot for DL-channel files) — the exact
-    path the link streams through — then abandons the generator,
-    exactly like a player disconnecting early.
+    Reuses the cached streamer from stream_routes when available so
+    /check never leaks background _clean_cache tasks or extra DC
+    sessions.
     """
     from Backend.helper.buffered_streamer import BufferedByteStreamer
     from Backend.pyrofork.bot import USERBOT_CLIENT_INDEX
@@ -945,7 +988,17 @@ async def _probe_first_chunk(file_id, chat_id: int, msg_id: int,
     if client is None:
         client = botmod.Userbot
         client_index = USERBOT_CLIENT_INDEX
-    streamer = BufferedByteStreamer(client, client_index)
+    streamer = None
+    try:
+        from Backend.fastapi.routes import stream_routes as sr
+        if client_index == USERBOT_CLIENT_INDEX:
+            streamer = sr._get_userbot_streamer()
+        else:
+            streamer = sr._get_streamer(client, client_index)
+    except Exception:
+        streamer = None
+    if streamer is None:
+        streamer = BufferedByteStreamer(client, client_index)
     chunk_size = 1024 * 1024
     gen = await streamer.prefetch_stream(
         file_id=file_id, client_index=client_index,
@@ -989,10 +1042,10 @@ async def _check_pool_stages(client: Client, target: Message, dl_id: int, lines)
                          "fail. Fix: Tools → Bot Admin Manager → Apply")
             degraded.append("bot not admin in DL channel")
         else:
-            lines.append(f"✗ Bot: status in the DL Channel is '{status or 'unknown'}'")
+            lines.append(f"✗ Bot: status in the DL Channel is '{escape(str(status or 'unknown'))}'")
             failures.append("bot not in DL channel")
     except Exception as e:
-        lines.append(f"✗ Bot: cannot access the DL Channel ({type(e).__name__}: {e}) — "
+        lines.append(f"✗ Bot: cannot access the DL Channel ({escape(type(e).__name__)}: {escape(str(e))}) — "
                      "check the ID in Settings and that the bot was added")
         failures.append("DL channel access")
 
@@ -1010,9 +1063,9 @@ async def _check_pool_stages(client: Client, target: Message, dl_id: int, lines)
 
             file_id = await get_file_ids(client, dl_id, pooled_msg)
             lines.append(f"✓ File: {human_size(file_id.file_size)} · DC{file_id.dc_id}"
-                         f" · {getattr(file_id, 'mime_type', '') or 'unknown type'}")
+                         f" · {escape(str(getattr(file_id, 'mime_type', '') or 'unknown type'))}")
         except Exception as e:
-            lines.append(f"✗ File properties: {type(e).__name__}: {e}")
+            lines.append(f"✗ File properties: {escape(type(e).__name__)}: {escape(str(e))}")
             failures.append("file lookup")
 
     if file_id is not None:
@@ -1025,7 +1078,7 @@ async def _check_pool_stages(client: Client, target: Message, dl_id: int, lines)
                          "session is likely flood-penalised or the DC is unreachable")
             failures.append("probe timeout")
         except Exception as e:
-            lines.append(f"✗ Probe: {type(e).__name__}: {e}")
+            lines.append(f"✗ Probe: {escape(type(e).__name__)}: {escape(str(e))}")
             failures.append("probe fetch")
 
     bots = 1 + len(getattr(botmod, "multi_clients", None) or {})
@@ -1076,7 +1129,7 @@ async def run_check(client: Client, message: Message, target: Message) -> None:
     if media is None:
         return
     name, _size = media
-    lines = [f"🩺 <b>Link check</b> — <code>{name}</code>", "✓ Access: token valid"]
+    lines = [f"🩺 <b>Link check</b> — <code>{escape(name)}</code>", "✓ Access: token valid"]
     failures = []
     degraded = []
 
@@ -1097,7 +1150,7 @@ async def run_check(client: Client, message: Message, target: Message) -> None:
                                  parse_mode=enums.ParseMode.HTML)
         return
     ub_name = getattr(getattr(botmod.Userbot, "me", None), "username", None)
-    lines.append(f"✓ Userbot: configured{f' (@{ub_name})' if ub_name else ''}")
+    lines.append(f"✓ Userbot: configured{f' (@{escape(ub_name)})' if ub_name else ''}")
 
     if await _peer_check(client):
         lines.append("✓ Peer: userbot can reach this bot")
@@ -1125,9 +1178,9 @@ async def run_check(client: Client, message: Message, target: Message) -> None:
 
         file_id = await get_file_ids(botmod.Userbot, bot_id, msg_id)
         lines.append(f"✓ File: {human_size(file_id.file_size)} · DC{file_id.dc_id}"
-                     f" · {getattr(file_id, 'mime_type', '') or 'unknown type'}")
+                     f" · {escape(str(getattr(file_id, 'mime_type', '') or 'unknown type'))}")
     except Exception as e:
-        lines.append(f"✗ File properties: {type(e).__name__}: {e}")
+        lines.append(f"✗ File properties: {escape(type(e).__name__)}: {escape(str(e))}")
         failures.append("file lookup")
 
     probe_ms = None
@@ -1140,7 +1193,7 @@ async def run_check(client: Client, message: Message, target: Message) -> None:
                          "is likely flood-penalised or the DC is unreachable")
             failures.append("probe timeout")
         except Exception as e:
-            lines.append(f"✗ Probe: {type(e).__name__}: {e}")
+            lines.append(f"✗ Probe: {escape(type(e).__name__)}: {escape(str(e))}")
             failures.append("probe fetch")
 
     await message.reply_text(

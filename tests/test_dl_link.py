@@ -254,7 +254,20 @@ def install_stubs():
         "Backend.helper.stream_buffer": sb_mod,
     })
     return SimpleNamespace(db_state=state, captured=captured, botmod=botmod,
-                           settings=current, Client=Client, doctor=doctor)
+                           settings=current, Client=Client, doctor=doctor,
+                           sys_modules={
+                               "Backend": backend, "Backend.db": db,
+                               "Backend.config": config,
+                               "Backend.pyrofork": pyrofork,
+                               "Backend.pyrofork.bot": botmod,
+                               "Backend.helper": helper,
+                               "Backend.helper.encrypt": encrypt,
+                               "Backend.helper.settings_manager": sm,
+                               "Backend.logger": logger_mod,
+                               "Backend.helper.pyro": pyro_helper,
+                               "Backend.helper.buffered_streamer": bs_mod,
+                               "Backend.helper.stream_buffer": sb_mod,
+                           })
 
 
 STUBS = install_stubs()
@@ -266,6 +279,7 @@ _PRISTINE_COLL = dl._dedupe_coll
 
 
 def reset():
+    sys.modules.update(STUBS.sys_modules)
     STUBS.db_state["by_user"].clear()
     STUBS.captured.clear()
     STUBS.botmod.Userbot = FakeUserbot()
@@ -289,7 +303,7 @@ def reset():
 
 def test_handlers_registered():
     names = [fn.__name__ for _f, _g, fn in STUBS.Client.handlers]
-    assert names == ["dl_auto_link", "dl_command", "dl_check_command"], names
+    assert names == ["dl_auto_link", "dl_command", "dl_list_command", "dl_check_command"], names
 
 
 def test_pure_helpers():
@@ -894,6 +908,33 @@ def test_expired_msg_ids_rules():
     ]
     assert dl.expired_msg_ids(docs, 30, now) == [1, 4]
     assert dl.expired_msg_ids(docs, 0, now) == []  # 0 = never
+
+
+def test_html_escaped_in_userbot_link_and_check_and_dllist():
+    async def main():
+        reset()
+        tricky = FakeMedia(file_name="A&B <1080p>.mkv")
+        msg = FakeMessage(user=FakeUser(OWNER), document=tricky)
+        await dl.dl_auto_link(FakeClient(), msg)
+        assert len(msg.replies) == 1
+        assert "A&amp;B &lt;1080p&gt;.mkv" in msg.replies[0]
+
+        target = FakeMessage(mid=42, user=FakeUser(OWNER), document=tricky)
+        chk = FakeMessage(mid=43, user=FakeUser(OWNER), reply_to=target)
+        STUBS.doctor.file_ids_error = RuntimeError("<bad & error>")
+        await dl.dl_check_command(FakeClient(), chk)
+        assert len(chk.replies) == 1
+        assert "A&amp;B &lt;1080p&gt;.mkv" in chk.replies[0]
+        assert "&lt;bad &amp; error&gt;" in chk.replies[0]
+
+        _pool_on()
+        coll = _index_coll()
+        dl._dedupe_coll = lambda: coll
+        lm = FakeMessage(user=FakeUser(OWNER))
+        lm.command = ["dllist", "Alpha"]
+        await dl.dl_list_command(FakeClient(), lm)
+        assert len(lm.replies) == 1 and "Alpha.mkv" in lm.replies[0]
+    run(main())
 
 
 if __name__ == "__main__":

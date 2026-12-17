@@ -51,6 +51,7 @@ from __future__ import annotations
 import html
 import re
 import time
+from collections import deque
 
 from Backend.helper.metadata.common import extract_default_id
 from Backend.helper.metadata.entry import build_id_link, caption_with_id
@@ -75,8 +76,8 @@ __all__ = [
 
 TELEGRAM_CAPTION_LIMIT = 1024
 
-# Per-call timings (ms) of validate_rendering — §2.4 measurement seam.
-VALIDATE_TIMINGS_MS: list = []
+# Per-call timings (ms) of validate_rendering — bounded ring buffer.
+VALIDATE_TIMINGS_MS: deque = deque(maxlen=500)
 
 
 class RenderError(ValueError):
@@ -356,7 +357,7 @@ def _part_index_value(part) -> int | None:
     return int(idx)
 
 
-def _build_line1(*, name, media_type, slot, quality, tokens, episode_title,
+def _build_line1(*, name, media_type, slot, quality, tokens,
                  part, is_zip, year) -> str:
     kind = slot.get("kind")
     details = " ".join(t for t in tokens if t)
@@ -376,10 +377,7 @@ def _build_line1(*, name, media_type, slot, quality, tokens, episode_title,
         episode = slot.get("episode")
         if episode is None:
             raise RenderError(f"slot missing episode: {slot!r}")
-        line1 = f"{name} S{int(season):02d}E{int(episode):02d}"
-        if episode_title:
-            line1 += f" {episode_title}"
-        line1 += f" {quality}"
+        line1 = f"{name} S{int(season):02d}E{int(episode):02d} {quality}"
         if details:
             line1 += f" {details}"
         line1 += ext
@@ -428,30 +426,13 @@ def _stamp(line1: str, *, ids, media_type, stamp=None) -> str:
 
 
 def render_caption(*, name, media_type, slot, ids, quality,
-                   preserve_tokens=(), episode_title=None, part=None,
+                   preserve_tokens=(), part=None,
                    is_zip=False, year=None, indexed_media_type=None,
                    stamp=None) -> str:
     """Render the proper caption for one decision (D§3).
 
-    slot: {"kind": "se", "season": int, "episode": int}
-        | {"kind": "special", "season": 0, "episode": int}
-        | {"kind": "absolute", "absolute": int}
-        | {"kind": "movie"}
-    ids: {"imdb": ..., "tmdb": ..., "tvdb": ..., "kitsu": ...}
-        (values or None; the stamp uses imdb, else tmdb — the real
-        caption_with_id decides).
-    stamp: the decision's stamp choice (design §5) — "imdb"/"tmdb"
-        names the provider whose link is rendered; None keeps the
-        default (imdb if present, else tmdb).
-    quality: a token like "1080p" / "4K".
-    year: movies only (D§3: year is movies-only).
-
-    Raises RenderError: "no stampable ID" when neither an imdb nor a
-    tmdb id is stampable; when the source name is itself a pack /
-    range / subtitle (never rendered as a single episode); and when
-    the caption cannot be brought under Telegram's 1024-char limit
-    by shedding preserve_tokens (decoration) from the end — title,
-    numbering, quality, episode title and the stamp are never shed.
+    Series Name S01E01 1080p <detail tokens>.mkv + stamp link.
+    No episode titles are ever placed in captions.
     """
     if indexed_media_type is not None:
         _kind_err = check_kind_match(media_type, indexed_media_type)
@@ -463,20 +444,13 @@ def render_caption(*, name, media_type, slot, ids, quality,
         raise RenderError("empty quality")
     if not isinstance(slot, dict) or not slot.get("kind"):
         raise RenderError(f"malformed slot: {slot!r}")
-    cls = _title_source_kind(str(name))
-    if cls in ("pack", "range"):
-        raise RenderError(
-            f"refusing to render {cls} source as a single episode: {name!r}")
-    if cls == "subtitle":
-        raise RenderError(f"refusing to render subtitle post: {name!r}")
 
     tokens = [str(t) for t in (preserve_tokens or ()) if str(t).strip()]
     while True:
         line1 = _build_line1(
             name=str(name).strip(), media_type=media_type, slot=slot,
             quality=str(quality).strip(), tokens=tokens,
-            episode_title=episode_title, part=part, is_zip=is_zip,
-            year=year)
+            part=part, is_zip=is_zip, year=year)
         caption = _stamp(line1, ids=ids, media_type=media_type, stamp=stamp)
         if len(caption) <= TELEGRAM_CAPTION_LIMIT:
             return caption

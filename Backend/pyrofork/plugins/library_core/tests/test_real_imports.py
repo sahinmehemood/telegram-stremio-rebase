@@ -60,8 +60,6 @@ routes = importlib.import_module(
     "Backend.pyrofork.plugins.library_core.routes")
 index_check = importlib.import_module(
     "Backend.pyrofork.plugins.library_core.index_check")
-episode_meta = importlib.import_module(
-    "Backend.pyrofork.plugins.library_core.episode_meta")
 print("imports ok", flush=True)
 
 
@@ -99,32 +97,6 @@ res = asyncio.run(index_check.is_indexed(123, 456))
 assert res["indexed"] is True and res["db"] == "tracking" \
     and res["title"] == "Sentinel Movie", res
 print("index_check.is_indexed resolved Backend.db", flush=True)
-
-# Shared seeded state for sites 3 and 4: a provider-cache doc only
-# reachable through Backend.db.dbs["tracking"].
-cache_doc = {
-    "expires_at": 4102444800,  # 2100-01-01, never expired
-    "data": {"episodes": [
-        {"season": 1, "episode": 2, "title": "Sentinel Episode",
-         "overview": "ov", "released": "2026-01-01"}]},
-}
-backend_db.dbs = {"tracking": _Handle(
-    {episode_meta.PROVIDER_CACHE_COLLECTION: cache_doc})}
-item = {"slot": {"kind": "se", "season": 1, "episode": 2},
-        "stamp": "tmdb", "ids": {"tmdb": 42}}
-
-# Site 3: episode_meta.local_episode_meta — lazy db when no handles
-# are injected.
-hit = asyncio.run(episode_meta.local_episode_meta(item))
-assert hit.get("title") == "Sentinel Episode", hit
-print("episode_meta.local_episode_meta resolved Backend.db", flush=True)
-
-# Site 4: routes._get_episode_meta._lookup — its own lazy db import
-# (all_dbs=db.dbs), plus _tracking_db() for the tracking handle.
-lookup = routes._get_episode_meta()
-hit = asyncio.run(lookup(item))
-assert hit.get("title") == "Sentinel Episode", hit
-print("routes._lookup resolved Backend.db", flush=True)
 
 print("ALL REAL-IMPORT CHECKS PASSED", flush=True)
 '''

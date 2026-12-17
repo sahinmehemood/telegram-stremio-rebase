@@ -211,6 +211,62 @@ def test_disabled_policy_delegates_to_upstream():
     run(main())
 
 
+def test_slow_head_chunk_does_not_pile_up_beyond_readahead():
+    import asyncio
+
+    async def main():
+        sb.refresh_policy({"buffer_profile": "custom", "buffer_workers": 4,
+                           "buffer_readahead_mb": 2, "buffer_cache_mb": 0,
+                           "buffer_disk_cache_mb": 0})
+        sb.get_cache().clear()
+        sb.get_cooldowns().clear()
+        client = FakeClient(DATA)
+        orig_send = client.session.send
+        seen_offsets = []
+        head_gate = asyncio.Event()
+
+        async def gated_send(request):
+            seen_offsets.append(request.offset)
+            if request.offset == 0:
+                await head_gate.wait()
+            return await orig_send(request)
+
+        client.session.send = gated_send
+        streamer, extras = make_streamer([client])
+        gen = await streamer.prefetch_stream(
+            FakeFileId(), 0, 0, 0, CHUNK, 10, CHUNK,
+            prefetch=2, parallelism=1, stream_id="bounded",
+        )
+        # Let producer schedule while head is blocked
+        await asyncio.sleep(0.08)
+        # With readahead_chunks=2 (2 * 1024 = 2048), at most 2 chunks may be scheduled/buffered
+        assert len(seen_offsets) <= 2, seen_offsets
+        head_gate.set()
+        out = await collect(gen)
+        await settle()
+        assert out == DATA
+        fresh()
+    run(main())
+
+
+def test_global_cooldown_skips_flooded_client_on_next_stream():
+    async def main():
+        fresh()
+        sb.get_cooldowns().clear()
+        c0 = FakeClient(DATA)
+        c1 = FakeClient(DATA)
+        # Simulate c0 having hit a global FloodWait
+        sb.get_cooldowns().note_flood(0, 30.0)
+        streamer, extras = make_streamer([c0, c1])
+        out = await stream(streamer, extras, data_len_chunks=4, stream_id="cool")
+        await settle()
+        assert out == DATA[:4 * CHUNK]
+        # c1 should have served all chunks while c0 was cooling down
+        assert c1.session.calls == 4 and c0.session.calls == 0
+        sb.get_cooldowns().clear()
+    run(main())
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

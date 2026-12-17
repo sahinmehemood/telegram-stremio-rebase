@@ -12,5 +12,5 @@ The pyrofork plugin loader imports this package from the plugins
 root (see the loader shim hook in the seam ledger).
 """
 
-__all__ = ["act", "episode_meta", "intake", "queue_engine", "reads",
+__all__ = ["act", "intake", "queue_engine", "reads",
            "render", "routes", "writer", "index_check"]

@@ -30,6 +30,8 @@ Interface summary
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import hashlib
 import json
 import math
@@ -348,6 +350,7 @@ class DiskTier:
     """
 
     _MANIFEST = "manifest.json"
+    _SAVE_INTERVAL_S = 5.0
 
     def __init__(self, root: str, budget_bytes: int = 0) -> None:
         self._root = root
@@ -357,6 +360,8 @@ class DiskTier:
         self._loaded = False
         self._hits = 0
         self._writes = 0
+        self._dirty = False
+        self._last_save = 0.0
 
     @staticmethod
     def _name_for(key: CacheKey) -> str:
@@ -381,20 +386,32 @@ class DiskTier:
             self._index = {}
             self._size = 0
 
-    def _save(self) -> None:
+    def _save(self, force: bool = False) -> None:
+        if not force and not self._dirty:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_save) < self._SAVE_INTERVAL_S:
+            return
         try:
             os.makedirs(self._root, exist_ok=True)
             tmp = self._path(self._MANIFEST + ".tmp")
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({n: [s, t] for n, (s, t) in self._index.items()}, fh)
             os.replace(tmp, self._path(self._MANIFEST))
+            self._dirty = False
+            self._last_save = now
         except Exception:
             pass
+
+    def flush(self) -> None:
+        """Persist any dirty manifest changes to disk."""
+        self._save(force=True)
 
     def _drop(self, name: str) -> None:
         meta = self._index.pop(name, None)
         if meta is not None:
             self._size -= meta[0]
+            self._dirty = True
         try:
             os.remove(self._path(name))
         except Exception:
@@ -423,6 +440,7 @@ class DiskTier:
             self._save()
             return None
         self._index[name] = (meta[0], time.time())
+        self._dirty = True
         self._hits += 1
         return data
 
@@ -445,20 +463,27 @@ class DiskTier:
         self._index[name] = (len(data), time.time())
         self._size += len(data)
         self._writes += 1
+        self._dirty = True
         self._evict()
         self._save()
+
+    async def aget(self, key: CacheKey) -> Optional[bytes]:
+        return await asyncio.to_thread(self.get, key)
+
+    async def aput(self, key: CacheKey, data: bytes) -> None:
+        await asyncio.to_thread(self.put, key, data)
 
     def resize(self, budget_bytes: int) -> None:
         self._budget = max(0, int(budget_bytes))
         self._ensure_loaded()
         self._evict()
-        self._save()
+        self._save(force=True)
 
     def clear(self) -> None:
         self._ensure_loaded()
         for name in list(self._index):
             self._drop(name)
-        self._save()
+        self._save(force=True)
 
     def stats(self) -> Dict[str, Any]:
         return {
@@ -509,10 +534,32 @@ class ChunkCache:
         self._misses += 1
         return None
 
+    async def aget(self, key: CacheKey) -> Optional[bytes]:
+        """Non-blocking cache lookup: memory first, then disk via thread."""
+        data = self._entries.get(key)
+        if data is not None:
+            self._entries.move_to_end(key)
+            self._hits += 1
+            return data
+        if self._disk is not None:
+            data = await self._disk.aget(key)
+            if data is not None:
+                self._hits += 1
+                await self._ainsert(key, data, spill=False)
+                return data
+        self._misses += 1
+        return None
+
     def put(self, key: CacheKey, data: bytes) -> None:
         if self._budget <= 0 or not data or len(data) > self._budget:
             return
         self._insert(key, data, spill=True)
+
+    async def aput(self, key: CacheKey, data: bytes) -> None:
+        """Non-blocking cache store: spills evicted entries to disk in a thread."""
+        if self._budget <= 0 or not data or len(data) > self._budget:
+            return
+        await self._ainsert(key, data, spill=True)
 
     def _insert(self, key: CacheKey, data: bytes, spill: bool) -> None:
         existing = self._entries.pop(key, None)
@@ -521,6 +568,35 @@ class ChunkCache:
         self._entries[key] = data
         self._size += len(data)
         self._evict(spill=spill)
+
+    async def _ainsert(self, key: CacheKey, data: bytes, spill: bool) -> None:
+        existing = self._entries.pop(key, None)
+        if existing is not None:
+            self._size -= len(existing)
+        self._entries[key] = data
+        self._size += len(data)
+        evicted = self._pop_over_budget()
+        if spill and self._disk is not None and evicted:
+            for ekey, edata in evicted:
+                await self._disk.aput(ekey, edata)
+
+    def _pop_over_budget(self, target_bytes: Optional[int] = None) -> list:
+        limit = self._budget if target_bytes is None else max(0, int(target_bytes))
+        evicted = []
+        while self._size > limit and self._entries:
+            key, data = self._entries.popitem(last=False)
+            self._size -= len(data)
+            evicted.append((key, data))
+        return evicted
+
+    def trim_to_bytes(self, target_bytes: int, spill: bool = True) -> int:
+        """Shrink in-memory entries down to at most target_bytes; returns freed bytes."""
+        before = self._size
+        evicted = self._pop_over_budget(target_bytes)
+        if spill and self._disk is not None:
+            for key, data in evicted:
+                self._disk.put(key, data)
+        return max(0, before - self._size)
 
     def resize(self, budget_bytes: int, disk_budget_bytes: Optional[int] = None) -> None:
         self._budget = max(0, int(budget_bytes))
@@ -535,9 +611,7 @@ class ChunkCache:
             self._disk.clear()
 
     def _evict(self, spill: bool = True) -> None:
-        while self._size > self._budget and self._entries:
-            key, data = self._entries.popitem(last=False)
-            self._size -= len(data)
+        for key, data in self._pop_over_budget():
             if spill and self._disk is not None:
                 self._disk.put(key, data)
 
@@ -771,6 +845,7 @@ class BufferMetrics:
     stall_timeouts: int = 0
     streams_completed: int = 0
     streams_failed: int = 0
+    ram_trims: int = 0
     _started: float = field(default_factory=time.time, repr=False)
 
     def incr(self, name: str, amount: int = 1) -> None:
@@ -789,8 +864,86 @@ class BufferMetrics:
             "stall_timeouts": self.stall_timeouts,
             "streams_completed": self.streams_completed,
             "streams_failed": self.streams_failed,
+            "ram_trims": self.ram_trims,
             "uptime_s": int(time.time() - self._started),
         }
+
+
+#----- Global FloodWait cooldowns (shared across all streams)
+
+class GlobalFloodCooldown:
+    """Process-wide cooldown per client index after a Telegram FloodWait."""
+
+    def __init__(self) -> None:
+        self._until: Dict[int, float] = {}
+
+    def note_flood(self, client_index: int, wait_s: float, now: Optional[float] = None) -> None:
+        if wait_s <= 0:
+            return
+        ts = time.monotonic() if now is None else float(now)
+        until = ts + float(wait_s)
+        idx = int(client_index)
+        if until > self._until.get(idx, 0.0):
+            self._until[idx] = until
+
+    def remaining(self, client_index: int, now: Optional[float] = None) -> float:
+        ts = time.monotonic() if now is None else float(now)
+        idx = int(client_index)
+        until = self._until.get(idx, 0.0)
+        if until <= ts:
+            self._until.pop(idx, None)
+            return 0.0
+        return until - ts
+
+    def is_cooling(self, client_index: int, now: Optional[float] = None) -> bool:
+        return self.remaining(client_index, now=now) > 0.0
+
+    def active(self, now: Optional[float] = None) -> Dict[int, float]:
+        ts = time.monotonic() if now is None else float(now)
+        out: Dict[int, float] = {}
+        for idx in list(self._until):
+            rem = self.remaining(idx, now=ts)
+            if rem > 0.0:
+                out[idx] = round(rem, 1)
+        return out
+
+    def clear(self) -> None:
+        self._until.clear()
+
+
+#----- Android RAM self-defense (stdlib /proc/self/status reader)
+
+_HIGH_RSS_MB = 480.0
+_LAST_RSS_CHECK = 0.0
+
+
+def rss_mb() -> Optional[float]:
+    """Current process RSS in MiB from /proc/self/status, or None."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024.0, 1)
+    except Exception:
+        return None
+    return None
+
+
+def maybe_trim_cache_for_rss(max_rss_mb: float = _HIGH_RSS_MB, force: bool = False) -> int:
+    """Trim in-memory chunk cache if process RSS exceeds max_rss_mb."""
+    global _LAST_RSS_CHECK
+    now = time.monotonic()
+    if not force and (now - _LAST_RSS_CHECK) < 10.0:
+        return 0
+    _LAST_RSS_CHECK = now
+    cur = rss_mb()
+    if cur is None or cur <= max_rss_mb:
+        return 0
+    freed = _CACHE.trim_to_bytes(max(0, _CACHE.stats()["size_bytes"] // 4), spill=False)
+    if freed:
+        METRICS.incr("ram_trims")
+    gc.collect()
+    return freed
 
 
 #----- Module state: current policy, shared cache, speed tracker, metrics
@@ -807,6 +960,7 @@ _CACHE: ChunkCache = ChunkCache(
 )
 _SPEED: SpeedTracker = SpeedTracker()
 _DC_SPEED: DcSpeedTable = DcSpeedTable()
+_COOLDOWNS: GlobalFloodCooldown = GlobalFloodCooldown()
 METRICS = BufferMetrics()
 
 
@@ -826,12 +980,23 @@ def get_cache() -> ChunkCache:
     return _CACHE
 
 
+def clear_cache() -> Dict[str, Any]:
+    """Clear both RAM and disk chunk cache and return updated cache stats."""
+    _CACHE.clear()
+    gc.collect()
+    return _CACHE.stats()
+
+
 def get_speed_tracker() -> SpeedTracker:
     return _SPEED
 
 
 def get_dc_speed_table() -> DcSpeedTable:
     return _DC_SPEED
+
+
+def get_cooldowns() -> GlobalFloodCooldown:
+    return _COOLDOWNS
 
 
 def note_dc_speed(client_index: int, dc_id: int, mbps: float) -> bool:
@@ -851,6 +1016,8 @@ def snapshot() -> Dict[str, Any]:
         "speed_mbps": round(_SPEED.mbps(), 3),
         "speed_samples": _SPEED.samples(),
         "dc_speed_entries": _DC_SPEED.entries(),
+        "cooling_clients": _COOLDOWNS.active(),
+        "rss_mb": rss_mb(),
         "cache": _CACHE.stats(),
         "metrics": METRICS.snapshot(),
     }

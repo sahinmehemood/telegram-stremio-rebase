@@ -1887,7 +1887,7 @@ async def update_settings_api(payload: dict) -> dict:
             raise HTTPException(status_code=400, detail="prewarm_profile must be lite, balanced, aggressive or smart")
     from Backend.helper.prewarm import RANGES as _prewarm_ranges
 
-    for _key in ("prewarm_mb_per_file", "prewarm_episodes_ahead", "prewarm_trigger_pct", "prewarm_daily_budget_mb"):
+    for _key in ("prewarm_head_mb", "prewarm_tail_mb", "prewarm_mb_per_file", "prewarm_episodes_ahead", "prewarm_trigger_pct", "prewarm_daily_budget_mb"):
         if _key in payload:
             _v = payload[_key]
             if isinstance(_v, bool) or not isinstance(_v, int):
@@ -1898,6 +1898,13 @@ async def update_settings_api(payload: dict) -> dict:
         payload["prewarm_enabled"] = bool(payload["prewarm_enabled"])
     if "prewarm_only_charging" in payload:
         payload["prewarm_only_charging"] = bool(payload["prewarm_only_charging"])
+    if "approver_ids" in payload:
+        if not isinstance(payload["approver_ids"], list):
+            raise HTTPException(status_code=400, detail="'approver_ids' must be a list.")
+        try:
+            payload["approver_ids"] = [int(v) for v in payload["approver_ids"] if str(v).strip()]
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="All approver_ids must be numeric Telegram user IDs.")
     if "dl_expire_days" in payload:
         _v = payload["dl_expire_days"]
         if isinstance(_v, bool) or not isinstance(_v, int):
@@ -2665,7 +2672,15 @@ def _bot_served_channels() -> list[dict]:
         add(s.skip_channel, "skip")
     if s.dl_channel_id:
         add(s.dl_channel_id, "dl")
+    for ch in s.library_channels:
+        add(ch, "library")
     return [mapping[k] for k in order]
+
+
+async def clear_buffer_cache_api() -> dict:
+    from Backend.helper.stream_buffer import clear_cache
+    cache_stats = clear_cache()
+    return {"status": "success", "message": "Streaming chunk cache cleared.", "cache": cache_stats}
 
 
 def _bot_admin_privileges() -> ChatPrivileges:

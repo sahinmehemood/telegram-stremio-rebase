@@ -145,10 +145,15 @@ class BufferedByteStreamer(ByteStreamer):
 
         # ----- Registry entry: same keys upstream maintains, plus buffer_*
         now = time.time()
+        is_prewarm = bool((meta or {}).get("prewarm"))
+        is_doctor = bool((meta or {}).get("doctor"))
+        is_probe = offset > 0 and part_count <= 2
+        readahead_cap = part_count if is_probe else policy.readahead_chunks(chunk_size)
+        max_buffered = max(1, readahead_cap)
         stream_entry = {
             "stream_id": stream_id,
-            "msg_id": getattr(file_id, "local_id", None) or None,
-            "chat_id": getattr(file_id, "chat_id", None),
+            "msg_id": message_id or getattr(file_id, "local_id", None) or None,
+            "chat_id": chat_id or getattr(file_id, "chat_id", None),
             "dc_id": file_id.dc_id,
             "client_index": client_index,
             "start_ts": now,
@@ -160,7 +165,7 @@ class BufferedByteStreamer(ByteStreamer):
             "recent_measurements": deque(maxlen=3),
             "status": "active",
             "part_count": part_count,
-            "prefetch": policy.readahead_chunks(chunk_size),
+            "prefetch": max_buffered,
             "meta": meta or {},
             "load_held": True,
             "buffered": True,
@@ -169,16 +174,21 @@ class BufferedByteStreamer(ByteStreamer):
         ACTIVE_STREAMS[stream_id] = stream_entry
         work_loads[client_index] += 1
 
+        sb.maybe_trim_cache_for_rss()
         cache = sb.get_cache()
+        cooldowns = sb.get_cooldowns()
         media_id = getattr(file_id, "media_id", None)
         budget = sb.FloodBudget(policy.max_flood_wait_s)
-        initial, maximum, seek_burst = _initial_window(policy, offset)
+        if is_probe:
+            initial, maximum, seek_burst = 1, 1, False
+        else:
+            initial, maximum, seek_burst = _initial_window(policy, offset)
         stream_entry["buffer_seek_burst"] = seek_burst
-        window = sb.AdaptiveWindow(initial, maximum, adaptive=policy.adaptive)
+        window = sb.AdaptiveWindow(initial, maximum, adaptive=(policy.adaptive and not is_probe))
         file_dc = getattr(file_id, "dc_id", 0) or 0
         dc_speeds = sb.get_dc_speed_table()
 
-        q: asyncio.Queue = asyncio.Queue(maxsize=policy.readahead_chunks(chunk_size))
+        q: asyncio.Queue = asyncio.Queue(maxsize=max_buffered)
         stop_event = asyncio.Event()
 
         # ----- Session pool (same construction as upstream)
@@ -217,13 +227,7 @@ class BufferedByteStreamer(ByteStreamer):
         in_flight = [0] * len(pool)
 
         def pick_pool_pos(tried: set, seq: int, attempt: int) -> Optional[int]:
-            """Least-penalised, least-loaded pool member under its cap.
-
-            The per-client cap is strict (invariant I5): members at cap are
-            not candidates. Returns None when no member can take a fetch
-            right now — either all are shed (permanent) or all live members
-            are at cap (the caller waits for a slot; see fetch_one).
-            """
+            """Least-penalised, non-cooling, least-loaded pool member under its cap."""
             candidates = [pos for pos, member in enumerate(pool)
                           if not budget.is_shed(member.client_index)
                           and in_flight[pos] < policy.per_client_cap]
@@ -232,10 +236,14 @@ class BufferedByteStreamer(ByteStreamer):
             fresh = [pos for pos in candidates if pos not in tried]
             if fresh:
                 candidates = fresh
+            ready = [pos for pos in candidates if not cooldowns.is_cooling(pool[pos].client_index)]
+            if ready:
+                candidates = ready
             start = (seq + attempt) % len(candidates)
             rotated = candidates[start:] + candidates[:start]
-            # Order: flood penalty, then load, then fastest-to-this-DC.
+            # Order: global cooldown remaining, flood penalty, load, fastest-to-DC.
             return min(rotated, key=lambda pos: (
+                cooldowns.remaining(pool[pos].client_index),
                 budget.penalty(pool[pos].client_index),
                 in_flight[pos],
                 -dc_speeds.mbps(pool[pos].client_index, file_dc),
@@ -252,7 +260,7 @@ class BufferedByteStreamer(ByteStreamer):
                 position = ("offset", abs_off)
             key = sb.cache_key(media_id, chunk_size, position)
             if key is not None:
-                cached = cache.get(key)
+                cached = await cache.aget(key)
                 if cached is not None:
                     sb.METRICS.incr("cache_hits")
                     return seq, cached, "ok"
@@ -300,9 +308,9 @@ class BufferedByteStreamer(ByteStreamer):
                         if elapsed > 0:
                             sb.note_dc_speed(
                                 c_idx, file_dc,
-                                (len(chunk_bytes) / (1024 * 1024)) / elapsed)
+                                (len(chunk_bytes) * 8 / 1_000_000) / elapsed)
                         if key is not None:
-                            cache.put(key, chunk_bytes)
+                            await cache.aput(key, chunk_bytes)
                         return seq, chunk_bytes, "ok"
                     tries += 1  # empty/None payload without EOF semantics: retry
                 except asyncio.TimeoutError:
@@ -320,6 +328,7 @@ class BufferedByteStreamer(ByteStreamer):
                         flood_tries += 1
                         required = float(flood_m.group(1))
                         wait = required + random.uniform(0.5, 2.0)
+                        cooldowns.note_flood(c_idx, wait)
                         sb.METRICS.incr("floods_seen")
                         window.note_flood()
                         if sb.get_flood_sender() is not None:
@@ -327,14 +336,8 @@ class BufferedByteStreamer(ByteStreamer):
                             for _ev in sb.note_flood(c_idx, wait, _title):
                                 asyncio.create_task(sb.publish_flood_event(_ev))
                         if budget.register_flood(c_idx, wait):
-                            # Do NOT sleep here: the finally block first
-                            # releases this client's in-flight slot, the
-                            # wait happens after it (below), and the loop
-                            # then re-picks — possibly a healthier client.
                             flood_wait = wait
                         else:
-                            # Budget exhausted: shed this client for the
-                            # stream and let another client take the chunk.
                             budget.shed(c_idx)
                             sb.METRICS.incr("workers_shed")
                             tries += 1
@@ -362,8 +365,13 @@ class BufferedByteStreamer(ByteStreamer):
                 while True:
                     if stop_event.is_set():
                         break
+                    # Bound both concurrent fetches (window.window) AND
+                    # total in-flight + out-of-order buffered chunks
+                    # (next_to_schedule - next_to_put < max_buffered),
+                    # preventing RAM pile-up behind a slow head chunk.
                     while (end_seq is None and next_to_schedule < part_count
-                           and len(scheduled) < window.window):
+                           and len(scheduled) < window.window
+                           and (next_to_schedule - next_to_put) < max_buffered):
                         seq = next_to_schedule
                         scheduled[seq] = asyncio.create_task(
                             fetch_one(seq, offset + seq * chunk_size))
@@ -411,6 +419,7 @@ class BufferedByteStreamer(ByteStreamer):
                     pass
             finally:
                 stop_event.set()
+                results.clear()
                 for t in scheduled.values():
                     if not t.done():
                         t.cancel()
@@ -422,13 +431,13 @@ class BufferedByteStreamer(ByteStreamer):
             producer_task = asyncio.create_task(producer())
             current_part_idx = 1
             disconnect_counter = 0
-            # Progress events (Pre-Warm triggers): fired at coarse marks
-            # of the file served, only when a listener is registered and
-            # this is a real stream (never for pre-warm streams — a warm
-            # must not chain-trigger further warms).
             progress_marks = ()
-            approx_total = part_count * chunk_size if part_count > 0 and chunk_size > 0 else 0
-            if (approx_total > 0 and not (meta or {}).get("prewarm")
+            real_file_size = getattr(file_id, "file_size", 0) or 0
+            approx_total = real_file_size if real_file_size > 0 else (
+                part_count * chunk_size if part_count > 0 and chunk_size > 0 else 0
+            )
+            if (approx_total > 0 and offset == 0 and not is_prewarm
+                    and not is_doctor and not is_probe
                     and sb.get_progress_listener() is not None):
                 progress_marks = sb.PROGRESS_MARKS
             fired_marks = set()
@@ -458,8 +467,6 @@ class BufferedByteStreamer(ByteStreamer):
                         break
                     off, chunk = off_chunk
                     if off == "error":
-                        # Honest failure: end the generator short of the
-                        # promised Content-Length instead of faking EOF.
                         stream_entry["status"] = "error"
                         break
                     if off is None and chunk is None:
@@ -483,7 +490,7 @@ class BufferedByteStreamer(ByteStreamer):
                     if len(recent) >= 2:
                         total_b = sum(b for b, _ in recent)
                         total_t = sum(t for _, t in recent)
-                        instant_mbps = min((total_b / (1024 * 1024)) / max(total_t, 0.01), 1000.0)
+                        instant_mbps = min((total_b * 8 / 1_000_000) / max(total_t, 0.01), 2000.0)
                     else:
                         instant_mbps = 0.0
                     stream_entry["total_bytes"] = stream_entry.get("total_bytes", 0) + chunk_len
@@ -502,7 +509,7 @@ class BufferedByteStreamer(ByteStreamer):
                                 })
                     stream_entry["last_ts"] = now_ts
                     total_time = max(now_ts - (stream_entry.get("start_ts") or now_ts), 1e-6)
-                    stream_entry["avg_mbps"] = (stream_entry["total_bytes"] / (1024 * 1024)) / total_time
+                    stream_entry["avg_mbps"] = (stream_entry["total_bytes"] * 8 / 1_000_000) / total_time
                     stream_entry["instant_mbps"] = instant_mbps
                     if instant_mbps > stream_entry.get("peak_mbps", 0.0):
                         stream_entry["peak_mbps"] = instant_mbps
@@ -522,6 +529,7 @@ class BufferedByteStreamer(ByteStreamer):
                 if not producer_task.done():
                     producer_task.cancel()
             finally:
+                aborted_early = stop_event.is_set() and stream_entry.get("status") == "active"
                 stop_event.set()
                 if not producer_task.done():
                     try:
@@ -534,9 +542,13 @@ class BufferedByteStreamer(ByteStreamer):
                     total_bytes = stream_entry.get("total_bytes", 0)
                     start_ts = stream_entry.get("start_ts") or end_ts
                     duration = end_ts - start_ts if end_ts > start_ts else 0.0
-                    avg_mbps = (total_bytes / (1024 * 1024)) / (duration if duration > 0 else 1e-6)
-                    final_status = ("finished" if stream_entry.get("status") == "active"
-                                    else stream_entry.get("status", "finished"))
+                    avg_mbps = (total_bytes * 8 / 1_000_000) / (duration if duration > 0 else 1e-6)
+                    if aborted_early and is_prewarm:
+                        final_status = "cancelled"
+                    elif stream_entry.get("status") == "active":
+                        final_status = "finished"
+                    else:
+                        final_status = stream_entry.get("status", "finished")
                     stream_entry.update({
                         "end_ts": end_ts,
                         "duration": duration,
@@ -549,17 +561,20 @@ class BufferedByteStreamer(ByteStreamer):
                         "buffer_shed": list(budget.shed_clients()),
                         "buffer_flood_spent_s": round(budget.spent_s(), 1),
                     })
-                    if final_status == "finished":
-                        sb.METRICS.incr("streams_completed")
-                        sb.note_stream_speed(avg_mbps)
-                    elif final_status == "error":
-                        sb.METRICS.incr("streams_failed")
+                    if not is_prewarm and not is_doctor:
+                        if final_status == "finished":
+                            sb.METRICS.incr("streams_completed")
+                            if not is_probe:
+                                sb.note_stream_speed(avg_mbps)
+                        elif final_status == "error":
+                            sb.METRICS.incr("streams_failed")
 
-                    prev = client_avg_mbps.get(client_index, 0.0)
-                    client_avg_mbps[client_index] = avg_mbps if prev == 0.0 else 0.5 * prev + 0.5 * avg_mbps
+                        prev = client_avg_mbps.get(client_index, 0.0)
+                        client_avg_mbps[client_index] = avg_mbps if prev == 0.0 else 0.5 * prev + 0.5 * avg_mbps
 
-                    if not (meta or {}).get("prewarm"):
                         asyncio.create_task(db.log_stream_stats(stream_entry))
+
+                    sb.maybe_trim_cache_for_rss()
 
                     async def delayed_pop():
                         await asyncio.sleep(3)

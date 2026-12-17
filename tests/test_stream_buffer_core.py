@@ -177,7 +177,27 @@ def test_module_state_refresh_and_snapshot():
     assert snap["cache"]["budget_bytes"] == 1024 * 1024
     assert sb.note_stream_speed(12.0)
     assert sb.snapshot()["speed_samples"] >= 1
+    assert "cooling_clients" in snap
     sb.refresh_policy(None)  # restore defaults for other tests
+
+
+def test_global_flood_cooldown_and_cache_trim(tmp_path):
+    cd = sb.GlobalFloodCooldown()
+    cd.note_flood(1, 25.0, now=100.0)
+    assert cd.is_cooling(1, now=110.0) is True
+    assert cd.remaining(1, now=110.0) == 15.0
+    assert cd.active(now=110.0) == {1: 15.0}
+    assert cd.is_cooling(1, now=126.0) is False
+    assert cd.active(now=126.0) == {}
+
+    disk = sb.DiskTier(str(tmp_path), budget_bytes=100)
+    cache = sb.ChunkCache(budget_bytes=20, disk=disk)
+    cache.put(("m", 1, 0), b"0123456789")
+    cache.put(("m", 1, 1), b"abcdefghij")
+    freed = cache.trim_to_bytes(10, spill=False)
+    assert freed == 10 and cache.stats()["size_bytes"] == 10
+    disk.flush()
+    assert (tmp_path / "manifest.json").exists() or disk.stats()["entries"] == 0
 
 
 if __name__ == "__main__":

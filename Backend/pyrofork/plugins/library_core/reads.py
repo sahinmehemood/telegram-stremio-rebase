@@ -10,6 +10,7 @@ note requires).
 from __future__ import annotations
 
 import random
+import re
 from datetime import datetime, timezone
 
 EPOCH_CURSOR = "0"
@@ -110,22 +111,57 @@ def message_to_row(message, channel_id=None):
     }
 
 
+def _quality_from_height(height) -> str | None:
+    try:
+        h = int(height or 0)
+    except (TypeError, ValueError):
+        return None
+    if h <= 0:
+        return None
+    for threshold, label in (
+        (1800, "4K"),
+        (1200, "1440p"),
+        (900, "1080p"),
+        (620, "720p"),
+        (400, "480p"),
+        (260, "360p"),
+    ):
+        if h >= threshold:
+            return label
+    return "240p"
+
+
+def _is_zip_name(file_name) -> bool:
+    if not file_name:
+        return False
+    low = str(file_name).lower().strip()
+    return low.endswith(".zip") or bool(re.search(r"\.zip\.\d{2,3}$", low))
+
+
 def harvest(message):
-    """Step 0 (design §4): file name, current caption, quality from
-    the live Telegram message — never from any stored record."""
+    """Step 0 (design §4): file name, current caption, real quality from
+    the live Telegram message — never guesses a hardcoded fallback."""
     from .render import file_name_quality, caption_quality, analyse_part_marker
 
     row = message_to_row(message)
     if row is None:
         return None
-    quality = file_name_quality(row.get("file_name")) or caption_quality(row.get("caption"))
-    assumed = quality is None
-    if assumed:
-        quality = "1080p"
+    quality = (
+        caption_quality(row.get("caption"))
+        or file_name_quality(row.get("file_name"))
+        or _quality_from_height(row.get("height"))
+    )
     part = analyse_part_marker(row.get("file_name") or row.get("caption"))
-    return {"row": row, "file_name": row.get("file_name"),
-            "caption": row.get("caption") or "", "quality": quality,
-            "quality_assumed": assumed, "part": part}
+    is_zip = _is_zip_name(row.get("file_name"))
+    return {
+        "row": row,
+        "file_name": row.get("file_name"),
+        "caption": row.get("caption") or "",
+        "quality": quality,
+        "quality_assumed": False,
+        "part": part,
+        "is_zip": is_zip,
+    }
 
 
 class ReadSurface:

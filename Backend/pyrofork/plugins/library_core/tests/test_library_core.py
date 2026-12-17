@@ -389,26 +389,39 @@ def _writer(fail=None, flood=None):
     return writer_mod.CaptionWriter(edit_fn=edit), calls
 
 
-# ---------------- (1) caption equivalence ----------------
-def test_caption_equivalence_with_lifted_render():
-    lift = _load_lift_render()
-    fixtures = [
-        dict(name="Tales of Herding Gods", media_type="donghua",
-             slot={"kind": "se", "season": 1, "episode": 111},
-             ids={"tmdb": 236534, "imdb": "tt33501934"}, quality="1080p"),
-        dict(name="Some Movie", media_type="movie", slot={"kind": "movie"},
-             ids={"tmdb": 12345}, quality="2160p", year=2024),
-        dict(name="Special Show", media_type="anime",
-             slot={"kind": "special", "season": 0, "episode": 3},
-             ids={"tmdb": 999}, quality="720p"),
-        dict(name="Absolute Show", media_type="anime",
-             slot={"kind": "absolute", "absolute": 57},
-             ids={"imdb": "tt1234567"}, quality="1080p"),
-    ]
-    for fx in fixtures:
-        fx = dict(fx)
-        fx["quality"] = render.normalize_quality(fx["quality"])
-        assert render.render_caption(**fx) == lift.render_caption(**fx)
+# ---------------- (1) caption format (no episode titles, canonical shapes) ----------------
+def test_caption_format_canonical_shapes():
+    se = render.render_caption(
+        name="Tales of Herding Gods", media_type="donghua",
+        slot={"kind": "se", "season": 1, "episode": 111},
+        ids={"tmdb": 236534, "imdb": "tt33501934"}, quality="1080p",
+        preserve_tokens=["AMZN", "WEB-DL"])
+    assert se.startswith("Tales of Herding Gods S01E111 1080p AMZN WEB-DL.mkv\n")
+    assert "imdb.com/title/tt33501934" in se
+
+    mv = render.render_caption(
+        name="Some Movie", media_type="movie", slot={"kind": "movie"},
+        ids={"tmdb": 12345}, quality="4K", year=2024)
+    assert mv.startswith("Some Movie 2024 4K.mkv\n")
+    assert "themoviedb.org/movie/12345" in mv
+
+    sp = render.render_caption(
+        name="Special Show", media_type="anime",
+        slot={"kind": "special", "season": 0, "episode": 3},
+        ids={"tmdb": 999}, quality="720p")
+    assert sp.startswith("Special Show S00E03 720p.mkv\n")
+
+    ab = render.render_caption(
+        name="Absolute Show", media_type="anime",
+        slot={"kind": "absolute", "absolute": 57},
+        ids={"imdb": "tt1234567"}, quality="1080p")
+    assert ab.startswith("Absolute Show - 57 1080p.mkv\n")
+
+    zp = render.render_caption(
+        name="Zipped Show", media_type="tv",
+        slot={"kind": "se", "season": 1, "episode": 1},
+        ids={"tmdb": 55}, quality="1080p", is_zip=True)
+    assert zp.startswith("Zipped Show S01E01 1080p.zip\n")
 
 
 # ---------------- (2) special/absolute: no validate_slot, no provider fetch ----------------
@@ -773,155 +786,117 @@ def test_start_recovers_mid_flight_row_to_pending():
     run(scenario())
 
 
-# ---------------- M2: episode title from local sources ----------------
-epmeta_mod = importlib.import_module(
-    "Backend.pyrofork.plugins.library_core.episode_meta")
+# ---------------- No episode titles ever (Yan's standing rule) ----------------
+def test_no_episode_titles_ever_and_no_hardcoded_1080p():
+    # episode_meta.py must be gone and act never adds episode titles.
+    try:
+        importlib.import_module("Backend.pyrofork.plugins.library_core.episode_meta")
+        raise AssertionError("episode_meta must not exist")
+    except ModuleNotFoundError:
+        pass
 
-
-def _stored_db_with_title(title="The Stored Title"):
-    db = FakeDB()
-    db["tv"].docs["show1"] = {
-        "_id": "show1", "tmdb_id": 236534, "title": "Tales of Herding Gods",
-        "seasons": [{"season_number": 1, "episodes": [
-            {"episode_number": 111, "title": title,
-             "overview": "stored overview", "released": "2026-01-01"}]}]}
-    return db
-
-
-def _cache_db_with_title(title="The Cached Title", expired=False):
-    from datetime import timedelta
-    db = FakeDB()
-    now = datetime.now(timezone.utc)
-    db["library_provider_cache"].docs["cache1"] = {
-        "_id": "cache1", "provider": "tmdb", "provider_id": 236534,
-        "kind": "episodes",
-        "expires_at": now - timedelta(days=1) if expired
-        else now + timedelta(days=1),
-        "data": {"episodes": [
-            {"season": 1, "episode": 111, "title": title,
-             "overview": "cached overview", "released": "2026-01-02"}]}}
-    return db
-
-
-def _act_with_meta(item, getter):
+    # Even if a caller passes episode_title, intake drops it and act never renders it.
     msg = FakeMessage(4421, caption="messy",
                       file_name="Tales.of.Herding.Gods.S01E111.1080p.mkv")
     reads, _b = _reads([msg])
     writer, _c = _writer()
-    return run(act_mod.run_act(item, reads=reads, writer=writer,
-                               episode_meta_getter=getter))
+    decision = dict(TOHG, episode_title="Unwanted Ep Title",
+                    preserve_tokens=["AMZN", "WEB-DL"])
+    res = run(act_mod.run_act(decision, reads=reads, writer=writer, dry_run=True))
+    assert res["outcome"] == "would_edit"
+    assert "Unwanted Ep Title" not in res["caption"]
+    assert "AMZN WEB-DL" in res["caption"]
+
+    # Missing quality with no caption/filename/height must NOT invent 1080p.
+    no_q = FakeMessage(4422, caption="plain messy title", file_name="video.mkv")
+    no_q.video.height = 0
+    reads2, _b2 = _reads([no_q])
+    writer2, _c2 = _writer()
+    res2 = run(act_mod.run_act(dict(TOHG, message_id=4422), reads=reads2, writer=writer2))
+    assert res2["ok"] is False and res2["outcome"] == "failed"
+    assert "no quality" in res2["error"].lower()
+
+    # Caption quality beats filename quality, and height beats failing.
+    cap_q = FakeMessage(4423, caption="Show S01E01 720p", file_name="Show.1080p.mkv")
+    reads3, _b3 = _reads([cap_q])
+    res3 = run(act_mod.run_act(dict(TOHG, message_id=4423), reads=reads3, writer=writer2, dry_run=True))
+    assert "720p" in res3["caption"]
+
+    dim_q = FakeMessage(4424, caption="Show S01E01", file_name="video.mkv")
+    dim_q.video.height = 720
+    reads4, _b4 = _reads([dim_q])
+    res4 = run(act_mod.run_act(dict(TOHG, message_id=4424), reads=reads4, writer=writer2, dry_run=True))
+    assert "720p" in res4["caption"]
 
 
-def test_episode_title_from_stored_series_doc():
-    storage = _stored_db_with_title()
-    tracking = FakeDB()
+def test_zip_preserved_and_queue_resilience_and_controls():
+    zip_msg = FakeMessage(4425, caption="messy", file_name="Show.S01E01.1080p.zip")
+    reads, _b = _reads([zip_msg])
+    writer, _c = _writer()
+    res = run(act_mod.run_act(dict(TOHG, message_id=4425), reads=reads, writer=writer, dry_run=True))
+    assert res["caption"].splitlines()[0].endswith(".zip"), res["caption"]
 
-    async def getter(item):
-        return await epmeta_mod.local_episode_meta(
-            item, all_dbs={"storage_1": storage}, tracking_db=tracking)
-
-    result = _act_with_meta(dict(TOHG), getter)
-    assert result["outcome"] == "edited"
-    assert "The Stored Title" in result["caption"]
-    # read-only: neither DB saw a single write call
-    assert storage.log == [] and tracking.log == []
-
-
-def test_episode_title_from_provider_cache_when_no_stored_doc():
-    storage = FakeDB()
-    tracking = _cache_db_with_title()
-    decision = {"channel_id": -1001, "message_id": 4421,
-                "name": "Tales of Herding Gods", "media_type": "donghua",
-                "season": 1, "episode": 111,
-                "ids": {"tmdb": 236534}, "stamp": "tmdb"}
-
-    async def getter(item):
-        return await epmeta_mod.local_episode_meta(
-            item, all_dbs={"storage_1": storage}, tracking_db=tracking)
-
-    result = _act_with_meta(decision, getter)
-    assert result["outcome"] == "edited"
-    assert "The Cached Title" in result["caption"]
-    assert tracking.log == []
-
-
-def test_cache_wins_over_stored_doc_when_both_differ():
-    # Design §5 order: provider cache BEFORE stored doc. Semantics
-    # mirror the live _local_episode_meta: WHOLE-RECORD-wins — the
-    # first source holding the episode returns its whole record;
-    # fields are never merged across sources.
-    decision = {"channel_id": -1001, "message_id": 4421,
-                "name": "Tales of Herding Gods", "media_type": "donghua",
-                "season": 1, "episode": 111,
-                "ids": {"tmdb": 236534}, "stamp": "tmdb"}
-    item = intake_mod.validate_decision(dict(decision))[0]
-
-    async def getter(it):
-        return await epmeta_mod.local_episode_meta(
-            it, all_dbs={"storage_1": _stored_db_with_title()},
-            tracking_db=_cache_db_with_title())
-
-    # Both sources hold the episode with DIFFERENT titles: the
-    # rendered caption uses the CACHE title, not the stored one.
-    result = _act_with_meta(decision, getter)
-    assert result["outcome"] == "edited"
-    assert "The Cached Title" in result["caption"]
-    assert "The Stored Title" not in result["caption"]
-
-    # Whole-record: a cache entry carrying ONLY an overview still
-    # wins whole — the stored doc's title is NOT merged in.
-    tracking = _cache_db_with_title()
-    tracking["library_provider_cache"].docs["cache1"]["data"] = {
-        "episodes": [{"season": 1, "episode": 111,
-                      "overview": "cache overview only"}]}
-    meta = run(epmeta_mod.local_episode_meta(
-        item, all_dbs={"storage_1": _stored_db_with_title()},
-        tracking_db=tracking))
-    assert meta == {"title": "", "overview": "cache overview only",
-                    "released": ""}
-
-    # Cache present but not holding THIS episode: a miss, so the
-    # stored doc fills in.
-    tracking = _cache_db_with_title()
-    tracking["library_provider_cache"].docs["cache1"]["data"] = {
-        "episodes": [{"season": 1, "episode": 112,
-                      "title": "Other Episode"}]}
-    meta = run(epmeta_mod.local_episode_meta(
-        item, all_dbs={"storage_1": _stored_db_with_title()},
-        tracking_db=tracking))
-    assert meta["title"] == "The Stored Title"
-
-
-def test_expired_provider_cache_is_a_miss_and_inline_title_wins():
-    tracking = _cache_db_with_title(expired=True)
-    item = intake_mod.validate_decision(dict(TOHG))[0]
-
-    async def getter_from(storage_db):
-        return await epmeta_mod.local_episode_meta(
-            item, all_dbs={"storage_1": storage_db}, tracking_db=tracking)
-
-    # Expired cache + no stored doc: a miss, never a fetch (§5).
-    assert run(getter_from(FakeDB())) == {}
-    # Stored doc present: it answers; the expired cache is irrelevant.
-    meta = run(getter_from(_stored_db_with_title()))
-    assert meta["title"] == "The Stored Title"
-
-    async def getter(it):
-        return await epmeta_mod.local_episode_meta(
-            it, all_dbs={"storage_1": _stored_db_with_title()},
-            tracking_db=tracking)
-
+    # Queue survives an unexpected exception in act_runner without dying.
+    db = FakeDB()
     calls = []
 
-    async def counting_getter(item):
-        calls.append(1)
-        return await getter(item)
+    async def flaky_act(decision):
+        calls.append(decision["message_id"])
+        if decision["message_id"] == 1:
+            raise RuntimeError("transient bug")
+        return {"outcome": "edited", "kind": "new", "caption": "ok", "timings": {}}
 
-    inline = dict(TOHG)
-    inline["episode_title"] = "Inline Title"
-    result = _act_with_meta(inline, counting_getter)
-    assert "Inline Title" in result["caption"]
-    assert calls == []  # decision-inline fact: lookup never consulted
+    engine = queue_mod.QueueEngine(tracking_db=db, act_runner=flaky_act, pace=0.0)
+    d1 = intake_mod.validate_decision(dict(TOHG, message_id=1))[0]
+    d2 = intake_mod.validate_decision(dict(TOHG, message_id=2))[0]
+
+    async def scenario():
+        ids1 = await engine.submit([d1, d2])
+        assert len(ids1) == 2
+        # Duplicate submit while active is deduped:
+        ids_dup = await engine.submit([d1])
+        assert ids_dup == []
+        for _ in range(100):
+            if await db["library_queue_history"].count_documents({}) == 2:
+                break
+            await asyncio.sleep(0.02)
+        st = await engine.control("status")
+        assert st["counts"]["failed"] == 1 and st["counts"]["new"] == 1
+        assert (await engine.control("pause"))["paused"] is True
+        assert (await engine.control("pace", pace=0.5))["pace_seconds"] == 0.5
+        assert (await engine.control("retry_failed"))["requeued"] == 1
+        assert (await engine.control("clear_done"))["cleared"] == 1
+        await engine.control("stop")
+
+    run(scenario())
+    assert calls == [1, 2]
+
+
+def test_library_channels_and_protected_channels_enforced():
+    prev_engine = routes_mod._state.get("engine")
+    try:
+        routes = _routes_with_settings(
+            library_channels=[-1001], skip_channel="-100888",
+            announcement_channel="-100777", dl_channel_id=-100666)
+        db = FakeDB()
+        engine = queue_mod.QueueEngine(tracking_db=db, act_runner=None, pace=0.0)
+        routes_mod.configure(engine=engine)
+        # Channel outside library_channels -> refused
+        bad = run(routes.apply_edit(_FakeRequest({
+            "secret": "test-secret",
+            "decision": dict(TOHG, channel_id=-100999),
+        })))
+        assert bad["ok"] is False and bad["outcome"] == "refused"
+        # Protected channel even if mis-added -> refused
+        routes_prot = _routes_with_settings(
+            library_channels=[-1001, -100888], skip_channel="-100888")
+        prot = run(routes_prot.apply_edit(_FakeRequest({
+            "secret": "test-secret",
+            "decision": dict(TOHG, channel_id=-100888),
+        })))
+        assert prot["ok"] is False and "protected" in prot["error"].lower()
+    finally:
+        routes_mod._state["engine"] = prev_engine
 
 
 # ---------------- M3 + minors: registration, 401, 400 ----------------
@@ -937,11 +912,16 @@ class _FakeRequest:
         return self._payload
 
 
-def _routes_with_settings():
+def _routes_with_settings(library_channels=None, **extra):
     import types as _types
-    routes_mod.configure(settings_getter=lambda: _types.SimpleNamespace(
+    chans = [-1001] if library_channels is None else library_channels
+    kw = dict(
         library_bridge_secret="test-secret", library_enabled=True,
-        library_channels=[]))
+        library_channels=chans, skip_channel="", announcement_channel="",
+        dl_channel_id=None,
+    )
+    kw.update(extra)
+    routes_mod.configure(settings_getter=lambda: _types.SimpleNamespace(**kw))
     return routes_mod
 
 

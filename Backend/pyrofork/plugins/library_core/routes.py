@@ -80,41 +80,82 @@ def _get_engine():
     if _state["engine"] is None:
         getter = _state.get("tracking_db")
         tracking = getter() if getter else _tracking_db()
-        settings = _get_settings()
         _state["engine"] = QueueEngine(
             tracking_db=tracking,
             act_runner=lambda d: run_act(
-                d, reads=_get_reads(), writer=_get_writer(),
-                episode_meta_getter=_get_episode_meta()),
+                d, reads=_get_reads(), writer=_get_writer()),
             enabled_getter=lambda: bool(
                 getattr(_get_settings(), "library_enabled", False)))
     return _state["engine"]
 
 
 async def start_engine():
-    """Boot wiring (Gate 5 fix round 1, B2/M3): called once from the
-    FastAPI startup registration added beside the bridge mount in
-    Backend/fastapi/main.py. Constructs the engine (once — _get_engine
-    caches it) and calls start(), which performs the design §9
-    mid-flight -> pending recovery and loads the persisted flood
-    state. Idempotent: a second call re-runs the same recovery and
-    ensure_running() is a no-op while the loop task is alive."""
+    """Boot wiring: constructs the engine once and recovers mid-flight rows."""
     await _get_engine().start()
 
 
-def _get_episode_meta():
-    """The design §5 local episode-meta lookup (M2), bound to the
-    app's real DB handles, resolved lazily like everything else."""
-    from .episode_meta import local_episode_meta
+def _norm_channel(cid) -> int | None:
+    try:
+        return int(cid)
+    except (TypeError, ValueError):
+        return None
 
-    async def _lookup(item):
-        from Backend import db
-        getter = _state.get("tracking_db")
-        tracking = getter() if getter else _tracking_db()
-        return await local_episode_meta(
-            item, all_dbs=db.dbs, tracking_db=tracking)
 
-    return _lookup
+def _protected_channels(settings) -> set[int]:
+    out = set()
+    for attr in ("skip_channel", "announcement_channel", "dl_channel_id"):
+        val = getattr(settings, attr, None)
+        if val not in (None, ""):
+            n = _norm_channel(val)
+            if n is not None:
+                out.add(n)
+    return out
+
+
+def _channel_write_error(channel_id, settings) -> str | None:
+    cid = _norm_channel(channel_id)
+    if cid is None:
+        return "channel_id must be an integer"
+    if cid in _protected_channels(settings):
+        return f"channel {cid} is a protected channel (skip / announcement / dl) and cannot be edited by Library"
+    allowed = {
+        n for n in (_norm_channel(c) for c in (getattr(settings, "library_channels", None) or []))
+        if n is not None
+    }
+    if cid not in allowed:
+        return f"channel {cid} is not in library_channels"
+    return None
+
+
+async def _check_edit_permissions(channels: list[int]) -> dict[str, dict]:
+    """Best-effort check whether StreamBot can edit messages in each library channel."""
+    perms: dict[str, dict] = {}
+    if not channels:
+        return perms
+    try:
+        from Backend.pyrofork import bot as botmod
+        bot = getattr(botmod, "StreamBot", None)
+        if bot is None or not getattr(bot, "is_connected", False):
+            return perms
+        me = getattr(bot, "me", None) or await bot.get_me()
+        bot_id = me.id
+    except Exception:
+        return perms
+
+    for cid in channels:
+        try:
+            member = await bot.get_chat_member(cid, bot_id)
+            status = str(getattr(getattr(member, "status", ""), "value",
+                                 getattr(member, "status", ""))).lower()
+            priv = getattr(member, "privileges", None)
+            can_edit = status in ("creator", "owner") or (
+                status == "administrator"
+                and bool(getattr(priv, "can_edit_messages", True))
+            )
+            perms[str(cid)] = {"can_edit": can_edit, "status": status or "unknown"}
+        except Exception as exc:
+            perms[str(cid)] = {"can_edit": False, "status": f"error: {type(exc).__name__}"}
+    return perms
 
 
 async def _guard(request):
@@ -143,13 +184,15 @@ async def _guard(request):
 async def _dispatch(request, handler):
     guarded = await _guard(request)
     if guarded[1] is not None:
-        # Keep the guard's HTTP status (401 unauthorised / 400 bad
-        # body) — Gate 5 minor m1: it used to be discarded, so
-        # unauthorised calls answered HTTP 200.
         return JSONResponse(content=guarded[0], status_code=guarded[1])
     payload = guarded[0]
     try:
         return await handler(payload)
+    except KeyError as exc:
+        return JSONResponse(
+            content={"ok": False, "error": f"missing required field: {exc.args[0]}"},
+            status_code=400,
+        )
     except LookupError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:  # honest failure shape, no leak of internals
@@ -160,13 +203,17 @@ async def _dispatch(request, handler):
 @router.post("/apply_edit")
 async def apply_edit(request: Request):
     async def handler(payload):
-        # No daily cap (Yan's ruling 2026-11-30): an immediate edit
-        # always runs, regardless of how many edits preceded it.
         decision = payload.get("decision") or payload
+        settings = _get_settings()
+        if isinstance(decision, dict) and decision.get("channel_id") is not None:
+            ch_err = _channel_write_error(decision.get("channel_id"), settings)
+            if ch_err:
+                return {"ok": False, "outcome": "refused", "caption": None,
+                        "reasons": [ch_err], "error": ch_err}
         result = await run_act(decision,
-                               reads=_get_reads(), writer=_get_writer(),
-                               episode_meta_getter=_get_episode_meta())
+                               reads=_get_reads(), writer=_get_writer())
         return {"ok": result["ok"], "outcome": result["outcome"],
+                "kind": result.get("kind"),
                 "caption": result.get("caption"),
                 "timings": result.get("timings"),
                 "error": result.get("error"),
@@ -180,9 +227,9 @@ async def render_preview(request: Request):
     async def handler(payload):
         result = await run_act(payload.get("decision") or payload,
                                reads=_get_reads(), writer=_get_writer(),
-                               episode_meta_getter=_get_episode_meta(),
                                dry_run=True)
         return {"ok": result["ok"], "outcome": result["outcome"],
+                "kind": result.get("kind"),
                 "caption": result.get("caption"),
                 "already_matches": result["outcome"] == "already_matches",
                 "reasons": result.get("reasons"),
@@ -193,8 +240,20 @@ async def render_preview(request: Request):
 @router.post("/submit_decisions")
 async def submit_decisions(request: Request):
     async def handler(payload):
+        settings = _get_settings()
         valid, rejected, duplicates = validate_decisions(payload.get("items") or [])
-        ids = await _get_engine().submit(valid)
+        allowed_items = []
+        for item in valid:
+            ch_err = _channel_write_error(item["channel_id"], settings)
+            if ch_err:
+                rejected.append({
+                    "channel_id": item["channel_id"],
+                    "message_id": item["message_id"],
+                    "reasons": [ch_err],
+                })
+            else:
+                allowed_items.append(item)
+        ids = await _get_engine().submit(allowed_items)
         return {"ok": True, "queued": len(ids), "ids": ids,
                 "rejected": rejected, "duplicates_dropped": duplicates}
     return await _dispatch(request, handler)
@@ -212,7 +271,9 @@ async def get_queue(request: Request):
 async def control(request: Request):
     async def handler(payload):
         return await _get_engine().control(
-            payload.get("action") or "status", payload.get("channel_id"))
+            payload.get("action") or "status",
+            payload.get("channel_id"),
+            pace=payload.get("pace"))
     return await _dispatch(request, handler)
 
 
@@ -220,9 +281,12 @@ async def control(request: Request):
 async def library_status(request: Request):
     async def handler(payload):
         settings = _get_settings()
+        channels = list(settings.library_channels)
         engine_status = await _get_engine().control("status")
+        perms = await _check_edit_permissions(channels)
         return {"ok": True, "enabled": True,
-                "channels": list(settings.library_channels),
+                "channels": channels,
+                "permissions": perms,
                 "queue": engine_status}
     return await _dispatch(request, handler)
 

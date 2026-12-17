@@ -79,6 +79,8 @@ _DEFAULTS: Dict[str, Any] = {
     "flood_alert_enabled": False,
     #----- Pre-Warm (see Backend/helper/prewarm.py)
     "prewarm_enabled": False,
+    "prewarm_head_mb": 24,
+    "prewarm_tail_mb": 8,
     "prewarm_profile": "smart",
     "prewarm_mb_per_file": 256,
     "prewarm_episodes_ahead": 1,
@@ -408,6 +410,14 @@ class Settings:
         return bool(self._d.get("prewarm_enabled", False))
 
     @property
+    def prewarm_head_mb(self) -> int:
+        return self._prewarm_int("prewarm_head_mb", 24)
+
+    @property
+    def prewarm_tail_mb(self) -> int:
+        return self._prewarm_int("prewarm_tail_mb", 8)
+
+    @property
     def prewarm_profile(self) -> str:
         profile = str(self._d.get("prewarm_profile") or "smart").strip().lower()
         return profile if profile in _PREWARM_PROFILES else "smart"
@@ -554,7 +564,7 @@ class SettingsManager:
     @staticmethod
     def _all_channel_ids(data: dict) -> set:
         ids = set()
-        for key in ("auth_channels", "global_search_channels", "manual_channels", "anime_channels"):
+        for key in ("auth_channels", "global_search_channels", "manual_channels", "anime_channels", "library_channels"):
             for c in (data.get(key) or []):
                 c = str(c).strip()
                 if c:
