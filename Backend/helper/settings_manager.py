@@ -83,6 +83,14 @@ _DEFAULTS: Dict[str, Any] = {
     #----- DM Link pool channel (Backend/pyrofork/plugins/dl_link.py)
     "dl_channel_id": "",
     "dl_expire_days": 0,
+    #----- Home LAN streaming route (Backend/helper/local_storage.py)
+    "lan_base_url": "",
+    "lan_mode": "tailnet",
+    #----- Local Downloads / Phone Storage (Backend/pyrofork/plugins/local_download_hooks.py)
+    "local_dl_enabled": True,
+    "local_dl_dir": "/sdcard/Download/dl-links",
+    "local_dl_max_gb": 20,
+    "local_dl_expire_days": 3,
     #----- Library (plugin package: Backend/pyrofork/plugins/library_core/;
     #----- library_enabled is the plugin's own enable flag)
     "library_enabled": False,
@@ -461,6 +469,37 @@ class Settings:
     @property
     def library_bridge_secret(self) -> str:
         return str(self._d.get("library_bridge_secret") or "")
+
+    @property
+    def lan_base_url(self) -> str:
+        return str(self._d.get("lan_base_url") or "").strip().rstrip("/")
+
+    @property
+    def lan_mode(self) -> str:
+        val = str(self._d.get("lan_mode") or "tailnet").strip().lower()
+        return val if val in ("tailnet", "lan", "both") else "tailnet"
+
+    @property
+    def local_dl_enabled(self) -> bool:
+        return bool(self._d.get("local_dl_enabled", True))
+
+    @property
+    def local_dl_dir(self) -> str:
+        return str(self._d.get("local_dl_dir") or "/sdcard/Download/dl-links").strip()
+
+    @property
+    def local_dl_max_gb(self) -> int:
+        try:
+            return max(1, min(500, int(self._d.get("local_dl_max_gb", 20))))
+        except (TypeError, ValueError):
+            return 20
+
+    @property
+    def local_dl_expire_days(self) -> int:
+        try:
+            return max(0, min(3650, int(self._d.get("local_dl_expire_days", 3))))
+        except (TypeError, ValueError):
+            return 3
 
     #----- Lists
     @property

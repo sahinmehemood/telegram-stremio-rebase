@@ -115,6 +115,11 @@ from Backend.fastapi.routes.api_routes import (
     clear_buffer_cache_api,
     clear_prewarm_api,
     clear_dl_links_api,
+    detect_lan_url_api,
+    list_local_downloads_api,
+    pin_local_download_api,
+    delete_local_download_api,
+    clear_local_downloads_api,
     get_settings_live_stats_api,
     update_subscription_plan_api,
     update_token_cf_api,
@@ -721,6 +726,31 @@ async def clear_prewarm(_: bool = Depends(require_auth)):
 @app.post("/api/admin/dl/clear")
 async def clear_dl_links(_: bool = Depends(require_auth)):
     return await clear_dl_links_api()
+
+
+@app.post("/api/admin/network/detect-lan")
+async def detect_lan_url(_: bool = Depends(require_auth)):
+    return await detect_lan_url_api()
+
+
+@app.get("/api/admin/local-downloads")
+async def list_local_downloads(_: bool = Depends(require_auth)):
+    return await list_local_downloads_api()
+
+
+@app.post("/api/admin/local-downloads/pin")
+async def pin_local_download(payload: dict, _: bool = Depends(require_auth)):
+    return await pin_local_download_api(payload)
+
+
+@app.delete("/api/admin/local-downloads")
+async def delete_local_download(key: str = Query(...), _: bool = Depends(require_auth)):
+    return await delete_local_download_api(key)
+
+
+@app.post("/api/admin/local-downloads/clear")
+async def clear_local_downloads_route(payload: dict = None, _: bool = Depends(require_auth)):
+    return await clear_local_downloads_api(payload)
 
 
 @app.get("/api/admin/settings/live-stats")

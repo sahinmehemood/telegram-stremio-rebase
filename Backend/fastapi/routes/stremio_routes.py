@@ -30,6 +30,7 @@ from Backend.helper.metadata import resolve_cover_url, COMBINED_SEASON, COMBINED
 from Backend.helper.database import convert_objectid_to_str
 from Backend.helper.split_files import parse_combined_episodes, combined_name_key
 from Backend.helper.settings_manager import SettingsManager
+from Backend.helper.local_storage import primary_stream_base_url, resolve_stream_bases
 from Backend.helper.stream_formatter import format_stream
 from Backend.helper.subtitles import get_subtitles_for, stremio_subtitle_entries
 from Backend.logger import LOGGER
@@ -465,7 +466,7 @@ GENRES = [
 def _abs_media_url(value: str) -> str:
     value = resolve_cover_url(value)
     idx = value.find("/thumb/")
-    return f"{SettingsManager.current().base_url}{value[idx:]}" if idx != -1 else value
+    return f"{primary_stream_base_url(SettingsManager.current())}{value[idx:]}" if idx != -1 else value
 
 
 BETTERPOSTER_DEFAULT = "https://btttr.cc/poster/imdb/poster-default/{imdb_id}.jpg"
@@ -1855,7 +1856,7 @@ async def get_subtitles(token: str, media_type: str, id: str, extra: Optional[st
     subs = await get_subtitles_for(imdb_id, db_media_type, season, episode)
     if not subs:
         return {"subtitles": []}
-    return {"subtitles": stremio_subtitle_entries(subs, token, SettingsManager.current().base_url)}
+    return {"subtitles": stremio_subtitle_entries(subs, token, primary_stream_base_url(SettingsManager.current()))}
 
 
 async def _kitsu_title_year(kitsu_id: int) -> tuple:
@@ -1907,20 +1908,31 @@ def _streams_from_global_results(token: str, global_results: list) -> list:
             kind = "zip parts" if r.get("is_zip") else "parts"
             stream_title += f" · 📦 {r.get('part_count', 0)} {kind}"
         size_bytes = parse_size_to_bytes(r.get("size", ""))
-        custom = format_stream(SettingsManager.current(), r["title"], size_bytes, addon_name="🌐 Global",
+        settings = SettingsManager.current()
+        custom = format_stream(settings, r["title"], size_bytes, addon_name="🌐 Global",
                                is_split=is_split, parts=r.get("part_count", 0), channel=r.get("source_chat"))
         if custom:
             stream_name, stream_title = custom
-        url = f"{SettingsManager.current().base_url}/dl/{token}/{r['token']}/{quote(r['title'])}"
+        bases = resolve_stream_bases(settings)
         if cf_enabled():
             cf_url = cf_stream_url(token, r['token'], quote(r['title']))
-            if SettingsManager.current().cf_stream_mode == "cloudflare":
-                url = cf_url
-            else:
-                streams.append({"name": f"{stream_name} (Cloudflare)", "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
-                                "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}", "(Cloudflare)")}})
-        streams.append({"name": stream_name, "title": stream_title, "url": url, "size_bytes": size_bytes, "sort_name": sort_name,
-                        "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}")}})
+            if settings.cf_stream_mode == "cloudflare":
+                streams.append({"name": stream_name, "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
+                                "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}")}})
+                continue
+            streams.append({"name": f"{stream_name} (Cloudflare)", "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
+                            "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}", "(Cloudflare)")}})
+        for lbl, base in bases:
+            url = f"{base}/dl/{token}/{r['token']}/{quote(r['title'])}"
+            label = f"[{lbl}]" if lbl else ""
+            streams.append({
+                "name": f"{stream_name} {label}".strip(),
+                "title": stream_title,
+                "url": url,
+                "size_bytes": size_bytes,
+                "sort_name": sort_name,
+                "behaviorHints": {"bingeGroup": _binge_group(f"global-{r['quality']}", label)},
+            })
     return streams
 
 
@@ -2200,20 +2212,21 @@ async def get_streams(
                     filename, quality_str, size, is_split=bool(quality.get("group_key"))
                 )
 
+                settings = SettingsManager.current()
                 sort_name = stream_name
-                original_url = f"{SettingsManager.current().base_url}/dl/{token}/{quality.get('id')}/video.mkv"
+                original_url = f"{settings.base_url}/dl/{token}/{quality.get('id')}/video.mkv"
                 proxy_url = build_proxy_url(original_url)
                 if via:
                     cf_url = f"{original_url}?via=cf" if via != "bots" else None
                     cf_only = via == "cloudflare"
                 else:
                     cf_url = cf_stream_url(token, quality.get('id'), "video.mkv") if cf_enabled() else None
-                    cf_only = cf_url and SettingsManager.current().cf_stream_mode == "cloudflare"
+                    cf_only = cf_url and settings.cf_stream_mode == "cloudflare"
 
                 def add(suffix, url, proxied=False):
                     name, title = stream_name, stream_title
                     custom = format_stream(
-                        SettingsManager.current(), filename, size_bytes, addon_name=ADDON_NAME, proxied=proxied,
+                        settings, filename, size_bytes, addon_name=ADDON_NAME, proxied=proxied,
                         is_split=bool(quality.get("group_key")), meta=fmt_meta,
                     )
                     if custom:
@@ -2229,11 +2242,22 @@ async def get_streams(
                 if cf_url:
                     add("" if cf_only else "(Cloudflare)", cf_url)
                 if not cf_only:
-                    if SettingsManager.current().show_proxy_and_non_proxy_both and proxy_url:
-                        add("(Proxy)", proxy_url, True)
-                        add("(Direct)", original_url)
+                    bases = resolve_stream_bases(settings)
+                    if proxy_url:
+                        if settings.show_proxy_and_non_proxy_both:
+                            add("(Proxy)", proxy_url, True)
+                            for lbl, base in bases:
+                                route_url = f"{base}/dl/{token}/{quality.get('id')}/video.mkv"
+                                add(f"(Direct · {lbl})" if lbl else "(Direct)", route_url)
+                        else:
+                            for lbl, base in bases:
+                                if lbl == "LAN":
+                                    add("[LAN]", f"{base}/dl/{token}/{quality.get('id')}/video.mkv")
+                            add("", proxy_url, True)
                     else:
-                        add("", proxy_url or original_url, bool(proxy_url))
+                        for lbl, base in bases:
+                            route_url = f"{base}/dl/{token}/{quality.get('id')}/video.mkv"
+                            add(f"[{lbl}]" if lbl else "", route_url)
     elif is_global_search_enabled():
         try:
             is_anime = bool(is_kitsu or (media_details and media_details.get("is_anime")))

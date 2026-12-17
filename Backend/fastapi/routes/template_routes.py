@@ -274,6 +274,12 @@ async def settings_page(request: Request, _: bool = Depends(require_auth)):
         prewarm_health = prewarm_snapshot()
     except Exception:
         prewarm_health = {}
+    try:
+        from Backend.pyrofork.plugins.local_download_hooks import local_storage_snapshot
+
+        local_dl_health = await local_storage_snapshot()
+    except Exception:
+        local_dl_health = {}
     ctx = _base_context(request)
     ctx.update({
         "current_user": get_current_user(request),
@@ -282,5 +288,6 @@ async def settings_page(request: Request, _: bool = Depends(require_auth)):
         "formatter_presets": PRESETS,
         "buffer_health": buffer_health,
         "prewarm_health": prewarm_health,
+        "local_dl_health": local_dl_health,
     })
     return templates.TemplateResponse("settings.html", ctx)

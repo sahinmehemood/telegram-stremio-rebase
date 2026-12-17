@@ -1905,6 +1905,31 @@ async def update_settings_api(payload: dict) -> dict:
         if isinstance(_v, bool) or not isinstance(_v, int):
             raise HTTPException(status_code=400, detail="'dl_expire_days' must be an integer.")
         payload["dl_expire_days"] = max(0, min(3650, _v))
+    if "lan_base_url" in payload:
+        _lan = str(payload["lan_base_url"] or "").strip().rstrip("/")
+        if _lan and not _lan.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="'lan_base_url' must start with http:// or https://.")
+        payload["lan_base_url"] = _lan
+    if "lan_mode" in payload:
+        _mode = str(payload["lan_mode"] or "tailnet").strip().lower()
+        if _mode not in ("tailnet", "lan", "both"):
+            raise HTTPException(status_code=400, detail="'lan_mode' must be tailnet, lan, or both.")
+        payload["lan_mode"] = _mode
+    if "local_dl_enabled" in payload:
+        payload["local_dl_enabled"] = bool(payload["local_dl_enabled"])
+    if "local_dl_dir" in payload:
+        _dir = str(payload["local_dl_dir"] or "").strip()
+        payload["local_dl_dir"] = _dir or "/sdcard/Download/dl-links"
+    if "local_dl_max_gb" in payload:
+        _v = payload["local_dl_max_gb"]
+        if isinstance(_v, bool) or not isinstance(_v, int):
+            raise HTTPException(status_code=400, detail="'local_dl_max_gb' must be an integer.")
+        payload["local_dl_max_gb"] = max(1, min(500, _v))
+    if "local_dl_expire_days" in payload:
+        _v = payload["local_dl_expire_days"]
+        if isinstance(_v, bool) or not isinstance(_v, int):
+            raise HTTPException(status_code=400, detail="'local_dl_expire_days' must be an integer.")
+        payload["local_dl_expire_days"] = max(0, min(3650, _v))
 
     #----- Library: same strict pattern (the library_core plugin reads
     #----- these keys live from the settings snapshot; an empty bridge
@@ -2047,7 +2072,8 @@ async def update_settings_api(payload: dict) -> dict:
                 "admin_username", "admin_password", "session_secret", "http_proxy_url",
                 "cf_stream_url", "cf_stream_secret", "cf_stream_mode",
                 "mediaflow_password", "payment_instructions", "payment_qr_url",
-                "announcement_channel", "skip_channel", "dl_channel_id"):
+                "announcement_channel", "skip_channel", "dl_channel_id",
+                "lan_base_url", "lan_mode", "local_dl_dir"):
         if key in payload and isinstance(payload[key], str):
             payload[key] = payload[key].strip()
 
@@ -2700,15 +2726,99 @@ async def clear_dl_links_api() -> dict:
     }
 
 
+async def _enriched_local_snapshot() -> dict:
+    from Backend.helper import local_storage as ls
+    from Backend.pyrofork.plugins.local_download_hooks import local_storage_snapshot
+    snap = await local_storage_snapshot()
+    settings = SettingsManager.current()
+    bases = ls.resolve_stream_bases(settings)
+    base_url = (bases[0][1] if bases else "") or settings.base_url
+    owner_token = ""
+    try:
+        tok_doc = await db.get_api_token_by_user(Telegram.OWNER_ID)
+        owner_token = tok_doc["token"] if tok_doc else ""
+    except Exception:
+        pass
+    if owner_token and base_url:
+        from urllib.parse import quote
+        for item in snap.get("files", []):
+            if item.get("encoded"):
+                item["stream_url"] = f"{base_url}/dl/{owner_token}/{item['encoded']}/{quote(item['name'])}"
+    return snap
+
+
+async def detect_lan_url_api() -> dict:
+    from Backend.helper.local_storage import detect_lan_base_url
+    url = detect_lan_base_url(SettingsManager.current().base_url)
+    if not url:
+        raise HTTPException(status_code=404, detail="No active private Wi-Fi LAN IP detected.")
+    return {"status": "success", "lan_base_url": url}
+
+
+async def list_local_downloads_api() -> dict:
+    return {"status": "success", **(await _enriched_local_snapshot())}
+
+
+async def pin_local_download_api(payload: dict) -> dict:
+    from Backend.helper import local_storage as ls
+    key = str((payload or {}).get("key") or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="'key' is required.")
+    pinned = bool((payload or {}).get("pinned", True))
+    doc = await ls.set_pinned(key, pinned)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Local file not found.")
+    return {
+        "status": "success",
+        "message": f"{'Pinned' if pinned else 'Unpinned'} {doc.get('name') or key}.",
+        "local_dl": await _enriched_local_snapshot(),
+    }
+
+
+async def delete_local_download_api(key: str) -> dict:
+    from Backend.helper import local_storage as ls
+    from Backend.pyrofork.plugins.local_download_hooks import cancel_local_downloads
+    key = str(key or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="'key' is required.")
+    cancel_local_downloads(key)
+    ok = await ls.delete_local_file(key)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Local file not found.")
+    return {
+        "status": "success",
+        "message": "Local file deleted.",
+        "local_dl": await _enriched_local_snapshot(),
+    }
+
+
+async def clear_local_downloads_api(payload: dict = None) -> dict:
+    from Backend.pyrofork.plugins.local_download_hooks import clear_local_downloads
+    include_pinned = bool((payload or {}).get("include_pinned", False))
+    res = await clear_local_downloads(include_pinned=include_pinned)
+    kept = f" ({res['kept_pinned']} pinned kept)" if res["kept_pinned"] else ""
+    return {
+        "status": "success",
+        "message": f"Cleared {res['deleted']} local file(s) ({res['freed_gb']} GB freed){kept}.",
+        "result": res,
+        "local_dl": await _enriched_local_snapshot(),
+    }
+
+
 async def get_settings_live_stats_api() -> dict:
     from Backend.helper import stream_buffer as sb
     from Backend.pyrofork.plugins.prewarm_hooks import prewarm_snapshot
     from Backend.pyrofork.plugins.dl_link import dl_pooled_count
+    try:
+        local_dl = await _enriched_local_snapshot()
+    except Exception:
+        local_dl = None
     return {
         "status": "success",
         "buffer": sb.snapshot(),
         "prewarm": prewarm_snapshot(),
         "dl_pooled": await dl_pooled_count(),
+        "local_dl": local_dl,
     }
 
 

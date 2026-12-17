@@ -268,6 +268,58 @@
         </div>
     </details>
 
+    <!-- ── Local Downloads (Phone Storage) ──────────────────────────────── -->
+    <details class="fold-card">
+        <summary class="fold-head">
+            <span class="fold-title"><i class="fa-solid fa-hard-drive"></i><span>Local Downloads</span></span>
+            <span class="fold-meta">
+                <button type="button" class="tip-btn" onclick="event.preventDefault();toggleTip(this)" aria-label="Help">?</button>
+                <span class="fold-pill {{ 'on' if settings.local_dl_enabled else '' }}" id="local-dl-pill">{{ ('ON · ' ~ (local_dl_health['used_gb'] if local_dl_health else 0) ~ '/' ~ (settings.local_dl_max_gb if settings.local_dl_max_gb is not none else 20) ~ ' GB') if settings.local_dl_enabled else 'OFF' }}</span>
+                <i class="fa-solid fa-chevron-down fold-chev"></i>
+            </span>
+        </summary>
+        <div class="fold-body">
+            <div class="tip-box" hidden>Reply <code>/download</code> to any file in bot DM to save it to storage and stream straight from disk with minimal RAM and zero Telegram fetch.</div>
+            <label class="toggle-wrap" style="margin-bottom:.85rem">
+                <input type="checkbox" class="toggle-input" id="local_dl_enabled" {% if settings.local_dl_enabled is not defined or settings.local_dl_enabled %}checked{% endif %}>
+                <span class="toggle-track"></span>
+                <span class="toggle-label"><strong>Enable /download to storage</strong></span>
+            </label>
+            <div style="margin-bottom:.75rem">
+                <label class="s-label" for="local_dl_dir">Download Folder</label>
+                <input type="text" id="local_dl_dir" class="s-input" placeholder="/sdcard/Download/dl-links"
+                    value="{{ settings.local_dl_dir or '/sdcard/Download/dl-links' }}">
+            </div>
+            <div class="s-grid">
+                <div>
+                    <label class="s-label" for="local_dl_max_gb">Max Storage (GB)</label>
+                    <input type="number" id="local_dl_max_gb" class="s-input" min="1" max="500"
+                        value="{{ settings.local_dl_max_gb if settings.local_dl_max_gb is not none else 20 }}">
+                </div>
+                <div>
+                    <label class="s-label" for="local_dl_expire_days">Expiry (days, 0 = keep)</label>
+                    <input type="number" id="local_dl_expire_days" class="s-input" min="0" max="3650"
+                        value="{{ settings.local_dl_expire_days if settings.local_dl_expire_days is not none else 3 }}">
+                </div>
+            </div>
+            <div class="stat-grid" style="margin-top:.75rem">
+                <div class="stat-box"><div class="v tabular" id="local-dl-count-val">{{ local_dl_health['ready_count'] if local_dl_health else 0 }}</div><div class="l">Files</div></div>
+                <div class="stat-box"><div class="v tabular" id="local-dl-used-val">{{ local_dl_health['used_gb'] if local_dl_health else 0 }} GB</div><div class="l" id="local-dl-max-lbl">of {{ settings.local_dl_max_gb if settings.local_dl_max_gb is not none else 20 }} GB</div></div>
+                <div class="stat-box"><div class="v tabular" id="local-dl-queue-val">{{ local_dl_health['queued'] if local_dl_health else 0 }}</div><div class="l" id="local-dl-queue-lbl">{% if local_dl_health and local_dl_health['active'] %}Active{% else %}Queued{% endif %}</div></div>
+            </div>
+            <div class="flex items-center justify-between gap-2 flex-wrap" style="margin-top:.75rem">
+                <button type="button" class="sess-btn danger" id="clear-local-dl-btn" onclick="clearLocalDownloads()">
+                    <i class="fa-solid fa-trash-can"></i> Clear Local Files
+                </button>
+                <span class="hint" style="font-size:.7rem" id="local-dl-active-txt">{% if local_dl_health and local_dl_health['active'] %}Downloading: {{ local_dl_health['active']['name'] }} ({{ local_dl_health['active']['pct'] }}%){% endif %}</span>
+            </div>
+            <details style="margin-top:.75rem" id="local-dl-files-details">
+                <summary class="s-label" style="cursor:pointer;margin-bottom:.4rem">Saved files (<span id="local-dl-files-count">{{ local_dl_health['ready_count'] if local_dl_health else 0 }}</span>)</summary>
+                <div id="local-dl-files-list" style="display:flex;flex-direction:column;gap:.45rem"></div>
+            </details>
+        </div>
+    </details>
+
     <!-- ── Library ─────────────────────────────────────────────────────── -->
     <details class="fold-card" open>
         <summary class="fold-head">
@@ -458,6 +510,29 @@
                         value="{{ settings.dl_expire_days if settings.dl_expire_days is not none else 0 }}">
                 </div>
             </div>
+
+            <div class="s-grid" style="margin-top:.85rem">
+                <div>
+                    <label class="s-label" for="lan_base_url">Home LAN Base URL</label>
+                    <div class="add-row" style="margin-top:0">
+                        <input type="url" id="lan_base_url" class="s-input"
+                            placeholder="http://192.168.x.x:8000"
+                            value="{{ settings.lan_base_url or '' }}">
+                        <button type="button" class="add-btn" id="detect-lan-btn" onclick="detectLanUrl()" title="Detect Wi-Fi IP">
+                            <i class="fa-solid fa-wifi"></i> Detect
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <label class="s-label" for="lan_mode">Streaming Route (/dl &amp; Stremio)</label>
+                    <select id="lan_mode" class="s-input">
+                        <option value="tailnet" {% if (settings.lan_mode or 'tailnet') == 'tailnet' %}selected{% endif %}>Tailnet only (default)</option>
+                        <option value="lan" {% if settings.lan_mode == 'lan' %}selected{% endif %}>Home LAN only</option>
+                        <option value="both" {% if settings.lan_mode == 'both' %}selected{% endif %}>Both (LAN + Tailnet)</option>
+                    </select>
+                </div>
+            </div>
+            <p class="hint mt-1">Toggle quickly from Telegram with <code>/lan on</code>, <code>/lan off</code>, or <code>/lan both</code>.</p>
 
             <label class="s-label" style="margin-top:.9rem">Authorized User IDs</label>
             <div class="multi-list-items" id="approver_ids_items">
@@ -1812,6 +1887,174 @@ function renderLiveStats(data) {
     if (dlEl && data?.dl_pooled !== null && data?.dl_pooled !== undefined) {
         dlEl.textContent = `${data.dl_pooled} pooled link${data.dl_pooled === 1 ? '' : 's'}`;
     }
+    const ld = data?.local_dl;
+    if (ld) {
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        set('local-dl-count-val', ld.ready_count ?? 0);
+        set('local-dl-used-val', (ld.used_gb ?? 0) + ' GB');
+        set('local-dl-max-lbl', 'of ' + (ld.max_gb ?? 20) + ' GB');
+        set('local-dl-queue-val', ld.queued ?? 0);
+        set('local-dl-queue-lbl', ld.active ? 'Active' : 'Queued');
+        set('local-dl-active-txt', ld.active ? (`Downloading: ${ld.active.name} (${ld.active.pct}%)`) : '');
+        set('local-dl-files-count', ld.ready_count ?? 0);
+        const pill = document.getElementById('local-dl-pill');
+        if (pill) {
+            pill.textContent = ld.enabled ? `ON · ${ld.used_gb ?? 0}/${ld.max_gb ?? 20} GB` : 'OFF';
+            pill.classList.toggle('on', !!ld.enabled);
+        }
+        renderLocalFiles(ld.files || []);
+    }
+}
+
+function formatBytesCompact(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = Number(bytes) || 0, i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return (i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + units[i];
+}
+
+function renderLocalFiles(files) {
+    const box = document.getElementById('local-dl-files-list');
+    if (!box) return;
+    if (!files.length) {
+        box.innerHTML = '<span class="hint" style="font-size:.75rem">No local files saved yet.</span>';
+        return;
+    }
+    box.innerHTML = '';
+    files.forEach(f => {
+        const row = document.createElement('div');
+        row.className = 'multi-item';
+        row.style.cssText = 'justify-content:space-between;gap:.5rem;padding:.45rem .6rem;border:1px solid var(--border);border-radius:.5rem;align-items:center';
+        const info = document.createElement('div');
+        info.style.cssText = 'min-width:0;flex:1';
+        const ttl = f.pinned ? 'pinned' : (f.expires_in_hours != null ? `${Math.floor(f.expires_in_hours / 24)}d ${Math.round(f.expires_in_hours % 24)}h` : 'no expiry');
+        const nameEl = document.createElement('div');
+        nameEl.style.cssText = 'font-size:.78rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+        nameEl.textContent = (f.pinned ? '📌 ' : '') + (f.name || 'file');
+        const subEl = document.createElement('div');
+        subEl.className = 'hint';
+        subEl.style.fontSize = '.68rem';
+        subEl.textContent = `${formatBytesCompact(f.size)} · ${ttl}`;
+        info.append(nameEl, subEl);
+
+        const acts = document.createElement('div');
+        acts.style.cssText = 'display:flex;gap:.35rem;flex-shrink:0';
+        if (f.stream_url) {
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'sess-btn';
+            copyBtn.title = 'Copy stream link';
+            copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+            copyBtn.onclick = () => copyLocalLink(f.stream_url);
+            acts.appendChild(copyBtn);
+        }
+        const pinBtn = document.createElement('button');
+        pinBtn.type = 'button';
+        pinBtn.className = 'sess-btn';
+        pinBtn.title = f.pinned ? 'Unpin' : 'Pin';
+        pinBtn.innerHTML = `<i class="fa-solid fa-thumbtack"${f.pinned ? ' style="color:var(--accent)"' : ''}></i>`;
+        pinBtn.onclick = () => pinLocalDownload(f.key, !f.pinned);
+        acts.appendChild(pinBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'remove-btn';
+        delBtn.title = 'Delete file';
+        delBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+        delBtn.onclick = () => deleteLocalDownload(f.key, f.name);
+        acts.appendChild(delBtn);
+
+        row.append(info, acts);
+        box.appendChild(row);
+    });
+}
+
+async function detectLanUrl() {
+    const btn = document.getElementById('detect-lan-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/admin/network/detect-lan', { method: 'POST' });
+        const data = await res.json();
+        if (res.ok && data.lan_base_url) {
+            const el = document.getElementById('lan_base_url');
+            if (el) el.value = data.lan_base_url;
+            showToast(`Detected ${data.lan_base_url} — tap Save to apply.`, 'success', 'Wi-Fi IP Detected');
+        } else {
+            showToast(data.detail || 'Could not detect LAN IP.', 'error', 'Detection Failed');
+        }
+    } catch (e) {
+        showToast('Network error detecting Wi-Fi IP.', 'error', 'Error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function copyLocalLink(url) {
+    try {
+        await navigator.clipboard.writeText(url);
+        showToast('Stream link copied.', 'success', 'Copied');
+    } catch (e) {
+        showToast(url, 'info', 'Copy failed — manual link shown');
+    }
+}
+
+async function pinLocalDownload(key, pinned) {
+    try {
+        const res = await fetch('/api/admin/local-downloads/pin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key, pinned }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+            showToast(data.message || 'Updated.', 'success');
+            renderLiveStats(data);
+        } else {
+            showToast(data.detail || 'Failed to update pin.', 'error', 'Error');
+        }
+    } catch (e) {
+        showToast('Network error.', 'error', 'Error');
+    }
+}
+
+async function deleteLocalDownload(key, name) {
+    if (!confirm(`Delete "${name || key}" from phone storage?`)) return;
+    try {
+        const res = await fetch(`/api/admin/local-downloads?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (res.ok) {
+            showToast(data.message || 'Deleted.', 'success', 'Deleted');
+            renderLiveStats(data);
+        } else {
+            showToast(data.detail || 'Could not delete file.', 'error', 'Error');
+        }
+    } catch (e) {
+        showToast('Network error.', 'error', 'Error');
+    }
+}
+
+async function clearLocalDownloads() {
+    if (!confirm('Delete all unpinned local downloads from phone storage?')) return;
+    const btn = document.getElementById('clear-local-dl-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/admin/local-downloads/clear', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ include_pinned: false }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+            showToast(data.message || 'Local files cleared.', 'success', 'Cleared');
+            renderLiveStats(data);
+        } else {
+            showToast(data.detail || 'Could not clear local files.', 'error', 'Error');
+        }
+    } catch (e) {
+        showToast('Network error.', 'error', 'Error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
 }
 
 async function pollSettingsLiveStats() {
@@ -1930,6 +2173,12 @@ async function saveSettings() {
         prewarm_tail_mb:               parseInt(document.getElementById('prewarm_tail_mb').value, 10) || 0,
         dl_channel_id:                 (function(){const el=document.getElementById('dl_channel_id');return el.dataset.id||extractChannelId(el.value.trim());})(),
         dl_expire_days:                parseInt(document.getElementById('dl_expire_days').value, 10) || 0,
+        lan_base_url:                  document.getElementById('lan_base_url').value.trim(),
+        lan_mode:                      document.getElementById('lan_mode').value,
+        local_dl_enabled:              document.getElementById('local_dl_enabled').checked,
+        local_dl_dir:                  document.getElementById('local_dl_dir').value.trim() || '/sdcard/Download/dl-links',
+        local_dl_max_gb:               parseInt(document.getElementById('local_dl_max_gb').value, 10) || 20,
+        local_dl_expire_days:          (function(){const n=parseInt(document.getElementById('local_dl_expire_days').value, 10);return isNaN(n)?3:n;})(),
         library_enabled:               document.getElementById('library_enabled').checked,
         library_channels:              collectList('library_channels').map(Number),
         library_bridge_secret:         document.getElementById('library_bridge_secret').value,  // blank = keep
@@ -2140,6 +2389,12 @@ function renderSettings(s) {
         if (dcBtn) dcBtn.style.display = dcid ? '' : 'none';
     }
     document.getElementById('dl_expire_days').value = (s.dl_expire_days ?? 0);
+    if (document.getElementById('lan_base_url')) document.getElementById('lan_base_url').value = s.lan_base_url || '';
+    if (document.getElementById('lan_mode')) document.getElementById('lan_mode').value = s.lan_mode || 'tailnet';
+    if (document.getElementById('local_dl_enabled')) document.getElementById('local_dl_enabled').checked = (s.local_dl_enabled ?? true);
+    if (document.getElementById('local_dl_dir')) document.getElementById('local_dl_dir').value = s.local_dl_dir || '/sdcard/Download/dl-links';
+    if (document.getElementById('local_dl_max_gb')) document.getElementById('local_dl_max_gb').value = (s.local_dl_max_gb ?? 20);
+    if (document.getElementById('local_dl_expire_days')) document.getElementById('local_dl_expire_days').value = (s.local_dl_expire_days ?? 3);
     document.getElementById('library_enabled').checked = !!s.library_enabled;
     const lbs = document.getElementById('library_bridge_secret');
     if (lbs) {

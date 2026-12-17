@@ -1,6 +1,7 @@
 import asyncio
 import math
 import mimetypes
+import os
 import secrets
 import time
 from collections import deque
@@ -16,6 +17,10 @@ from fastapi.responses import StreamingResponse
 from Backend import db
 from Backend.fastapi.security.tokens import verify_token
 from Backend.helper.bounded import BoundedDict
+try:
+    from Backend.helper import local_storage as ls
+except ImportError:
+    ls = None
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.buffered_streamer import BufferedByteStreamer
 from Backend.helper import own_bots
@@ -403,8 +408,38 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
             _pool.reset(_pool_token)
 
 
+async def _try_serve_local(request: Request, chat_id: int, msg_id: int):
+    """Serve an HTTP Range response straight from local storage when ready."""
+    if ls is None:
+        return None
+    local_entry = await ls.get_ready_file(chat_id, msg_id)
+    if local_entry is None:
+        return None
+    file_path = local_entry["file_path"]
+    file_size = int(local_entry.get("size") or os.path.getsize(file_path))
+    file_name = local_entry.get("name") or os.path.basename(file_path)
+    mime_type = local_entry.get("mime_type") or "application/octet-stream"
+    range_header = request.headers.get("Range", "")
+    start, end = parse_range_header(range_header, file_size)
+    req_length = end - start + 1
+    headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
+    headers["X-Stream-Source"] = "local"
+    if request.method == "HEAD":
+        return PlainResponse(status_code=status, headers=headers)
+    asyncio.create_task(ls.touch_played(local_entry["_id"]))
+    return StreamingResponse(
+        ls.iter_local_file(file_path, start, end),
+        headers=headers,
+        status_code=status,
+        media_type=mime_type,
+    )
+
+
 #----- Stream a single Telegram file, with optional multi-client parallelism
 async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
+    local_resp = await _try_serve_local(request, chat_id, msg_id)
+    if local_resp is not None:
+        return local_resp
     index, streamer, file_id = await _db_client(lambda s: s.get_file_properties(chat_id=chat_id, message_id=msg_id))
     file_size = file_id.file_size
     range_header = request.headers.get("Range", "")
@@ -516,6 +551,9 @@ def _get_userbot_streamer() -> ByteStreamer:
 
 #----- Stream a Global Search file through the Userbot session directly
 async def global_media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
+    local_resp = await _try_serve_local(request, chat_id, msg_id)
+    if local_resp is not None:
+        return local_resp
     streamer = _get_userbot_streamer()
     if streamer is None:
         raise HTTPException(status_code=503, detail="Global Search streaming is unavailable (no Userbot configured)")

@@ -167,6 +167,35 @@ def build_link(base_url: str, token: str, encoded: str, name: str) -> str:
     return f"{base_url}/dl/{token}/{encoded}/{quote(name)}"
 
 
+def _stream_bases(*, force_lan: bool = False):
+    settings = SettingsManager.current()
+    try:
+        from Backend.helper.local_storage import resolve_stream_bases
+        return resolve_stream_bases(settings, force_lan=force_lan)
+    except Exception:
+        tail = str(getattr(settings, "base_url", "") or "").rstrip("/")
+        lan = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
+        mode = str(getattr(settings, "lan_mode", "tailnet") or "tailnet").lower()
+        if (force_lan or mode == "lan") and lan:
+            return [("LAN", lan)]
+        if mode == "both" and lan and lan != tail:
+            return [("LAN", lan), ("Tailnet", tail)] if tail else [("LAN", lan)]
+        return [("", tail)]
+
+
+def _links_for(token: str, encoded: str, name: str, *, force_lan: bool = False) -> list[tuple[str, str]]:
+    return [(lbl, build_link(base, token, encoded, name)) for lbl, base in _stream_bases(force_lan=force_lan)]
+
+
+def _format_links_block(links: list[tuple[str, str]]) -> str:
+    if len(links) == 1 and not links[0][0]:
+        return f"<code>{links[0][1]}</code>"
+    return "\n".join(
+        f"{('<b>' + escape(lbl) + '</b>: ') if lbl else ''}<code>{url}</code>"
+        for lbl, url in links
+    )
+
+
 def human_size(num: int) -> str:
     size = float(num)
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -195,12 +224,13 @@ def _pool_bot_count() -> int:
     return max(1, len(getattr(botmod, "multi_clients", None) or {}))
 
 
-def _format_pool_reply(name: str, size: int, link: str, already_pooled: bool) -> str:
+def _format_pool_reply(name: str, size: int, link, already_pooled: bool) -> str:
     bots = _pool_bot_count()
     verb = "Already in" if already_pooled else "Copied to"
+    links_html = _format_links_block(link) if isinstance(link, list) else f"<code>{link}</code>"
     return (
         f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
-        f"<code>{link}</code>\n\n"
+        f"{links_html}\n\n"
         f"<i>{verb} DL Channel · bot pool ({bots} bot{'s' if bots != 1 else ''}, userbot not used)</i>"
     )
 
@@ -374,8 +404,8 @@ def _copy_error_hint(exc: Exception) -> str:
 
 
 async def _pool_and_link(client: Client, target: Message, token: str,
-                         dl_id: int):
-    """Pool `target` and build its link -> {name, size, link, pooled}.
+                         dl_id: int, *, force_lan: bool = False):
+    """Pool `target` and build its link(s) -> {name, size, link, links, pooled}.
 
     Raises whatever the copy raised (callers format the failure);
     returns None when the target carries no media.
@@ -386,17 +416,17 @@ async def _pool_and_link(client: Client, target: Message, token: str,
     name, size = media
     msg_id, pooled = await _pool_copy(client, target, dl_id)
     encoded = await encode_string(pool_payload(dl_id, msg_id))
-    link = build_link(SettingsManager.current().base_url, token, encoded, name)
-    return {"name": name, "size": size, "link": link, "pooled": pooled}
+    links = _links_for(token, encoded, name, force_lan=force_lan)
+    return {"name": name, "size": size, "link": links[0][1], "links": links, "pooled": pooled}
 
 
 async def _send_pool_link(client: Client, message: Message, target: Message,
-                          token: str, dl_id: int) -> None:
+                          token: str, dl_id: int, *, force_lan: bool = False) -> None:
     """Pool-mode link: copy into the DL channel, link the channel post."""
     if media_of(target) is None:
         return
     try:
-        info = await _pool_and_link(client, target, token, dl_id)
+        info = await _pool_and_link(client, target, token, dl_id, force_lan=force_lan)
     except Exception as e:
         await message.reply_text(
             _pool_copy_error_reply(e),
@@ -405,7 +435,7 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
         )
         return
     await message.reply_text(
-        _format_pool_reply(info["name"], info["size"], info["link"], info["pooled"]),
+        _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"]),
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -528,7 +558,8 @@ async def _flush_batch(user_id: int) -> None:
         LOGGER.warning(f"[DL] batch reply failed for user {user_id}: {exc}")
 
 
-async def send_link(client: Client, message: Message, target: Message) -> None:
+async def send_link(client: Client, message: Message, target: Message,
+                    *, force_lan: bool = False) -> None:
     """Reply to `message` with the /dl link for the media in `target`."""
     token = await _require_token(message)
     if token is None:
@@ -536,7 +567,7 @@ async def send_link(client: Client, message: Message, target: Message) -> None:
 
     dl_id = _dl_channel_id()
     if dl_id is not None:
-        await _send_pool_link(client, message, target, token, dl_id)
+        await _send_pool_link(client, message, target, token, dl_id, force_lan=force_lan)
         return
 
     if botmod.Userbot is None:
@@ -560,12 +591,11 @@ async def send_link(client: Client, message: Message, target: Message) -> None:
 
     msg_id = await _resolve_userbot_msg_id(bot_id, target)
     encoded = await encode_string(link_payload(bot_id, msg_id))
-    base_url = SettingsManager.current().base_url
-    link = build_link(base_url, token, encoded, name)
+    links = _links_for(token, encoded, name, force_lan=force_lan)
 
     await message.reply_text(
         f"📄 <code>{escape(name)}</code> · <b>{human_size(size)}</b>\n\n"
-        f"<code>{link}</code>\n\n"
+        f"{_format_links_block(links)}\n\n"
         "<i>Userbot stream · keep link private</i>",
         quote=True,
         parse_mode=enums.ParseMode.HTML,
@@ -606,10 +636,9 @@ async def _send_dl_post_link(client: Client, message: Message, dl_id: int,
     name, size = media
     await _dedupe_put(media_unique_id(message), origin_msg_id, name, size)
     encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
-    base_url = SettingsManager.current().base_url
-    link = build_link(base_url, token, encoded, name)
+    links = _links_for(token, encoded, name)
     await message.reply_text(
-        _format_pool_reply(name, size, link, already_pooled=True),
+        _format_pool_reply(name, size, links, already_pooled=True),
         quote=True,
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
@@ -715,16 +744,15 @@ async def _dl_list(client: Client, message: Message, query: str) -> None:
             parse_mode=enums.ParseMode.HTML,
         )
         return
-    base_url = SettingsManager.current().base_url
     lines = []
     for d in docs:
         encoded = await encode_string(pool_payload(dl_id, int(d["msg_id"])))
-        link = build_link(base_url, token, encoded, d["name"])
+        links = _links_for(token, encoded, d["name"])
         when = (datetime.fromtimestamp(d["pooled_at"]).strftime("%d %b")
                 if d["pooled_at"] else "?")
         lines.append(
             f"{'📌 ' if d['pinned'] else ''}📄 <code>{escape(d['name'])}</code> · "
-            f"{human_size(d['size'])} · {when}\n<code>{link}</code>")
+            f"{human_size(d['size'])} · {when}\n{_format_links_block(links)}")
     header = "🗂 <b>DL Index</b>" + (f" · “{escape(query)}”" if query else "")
     await message.reply_text(
         header + "\n\n" + "\n\n".join(lines),
@@ -1062,17 +1090,25 @@ async def dl_command(client: Client, message: Message):
     if args and args[0].lower() in ("pin", "unpin"):
         await _dl_pin(client, message, args[0].lower() == "pin")
         return
+    force_lan = bool(args and args[0].lower() == "lan")
     target = message.reply_to_message
     if target is None or media_of(target) is None:
         await message.reply_text(
             "Reply to a file with <code>/dl</code> for its link.\n"
-            "<code>/dl list [q]</code> · <code>/dl pin</code> · <code>/dl sweep</code> · <code>/dl clear</code>",
+            "<code>/dl list [q]</code> · <code>/dl lan</code> · <code>/dl pin</code> · <code>/dl sweep</code> · <code>/dl clear</code>",
+            quote=True,
+            parse_mode=enums.ParseMode.HTML,
+        )
+        return
+    if force_lan and not getattr(SettingsManager.current(), "lan_base_url", ""):
+        await message.reply_text(
+            "⚠️ No LAN URL configured yet — run <code>/lan detect</code> or set it in Settings.",
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
         return
     try:
-        await send_link(client, message, target)
+        await send_link(client, message, target, force_lan=force_lan)
     except Exception as e:
         LOGGER.warning(f"[DL] /dl failed for message {target.id}: {e}")
 
