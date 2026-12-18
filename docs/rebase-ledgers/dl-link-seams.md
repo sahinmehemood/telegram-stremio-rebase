@@ -74,7 +74,8 @@ working by Yan:
   - `dl_jobs.py` provides `BackgroundJobTracker`, `real_stream_active()`, `notify_dm()`,
     and `load_dl_common()` shared across Save and Pre-Warm plugins/background jobs.
   - `_dl_common.py` provides shared target/album expansion (`get_album_targets`,
-    `resolve_media_target`, `UserbotUnavailableError`), Pool-copy vs Userbot resolution,
+    `resolve_media_target`, `UserbotUnavailableError`), `FloodWait` retry & DM cleanup
+    helpers (`call_with_flood_wait`, `delete_dm_messages`), Pool-copy vs Userbot resolution,
     inline markup builders (`build_single_dl_markup`, `build_batch_dl_markup`,
     `build_saved_dl_markup`), live state/route tracking (`remember_msg_live`,
     `live_msg_route`, `live_msg_states`, `render_saved_card_text`, `safe_edit_markup`),
@@ -83,6 +84,9 @@ working by Yan:
     circular import between `dl_link.py` and `local_download_hooks.py`.
 - **`Backend/pyrofork/plugins/dl_link.py` & `local_download_hooks.py`**:
   - Added `/dllist` (`dl_list_command`), `/download`, `/downloads`, `/lan`, `/cleardl`.
+  - Added batch `FloodWait` pacing/retry updates, automatic cleanup of pooled DM
+    upload messages in bot chat (keeping Userbot DM sources untouched), and chunk-aligned
+    `.part` pause & resume on local downloads when live streaming activates.
   - Added album capture, hosted M3U playlist generation (`playlist_handler`), MX Player
     Pro & VLC 1-tap intent launchers (`/dl/{token}/mx/...`, `/dl/{token}/vlc/...`,
     `/dl/{token}/mx-playlist/{batch_id}`, `/dl/{token}/vlc-playlist/{batch_id}`),

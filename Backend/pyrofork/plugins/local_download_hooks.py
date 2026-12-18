@@ -180,6 +180,10 @@ def get_save_job_toast(job_id: str) -> Optional[str]:
     if state == "partial":
         ok_n = max(0, int(job["done"]) - int(job.get("errors", 0)))
         return f"⚠️ Saved {ok_n}/{job['total']} ({job.get('errors', 0)} failed)"
+    if state == "paused":
+        if job["total"] > 1:
+            return f"⏸ Paused {job['done']}/{job['total']} (streaming active) — auto-resumes"
+        return f"⏸ Paused at {job['pct']}% (streaming active) — auto-resumes"
     if state == "saving":
         if job["total"] > 1:
             cur_part = (
@@ -204,6 +208,7 @@ async def _advance_save_job(
     done: bool = False,
     error: bool = False,
     cancelled: bool = False,
+    paused: bool = False,
 ) -> None:
     jid = getattr(item, "job_id", "") or ""
     if not jid:
@@ -215,11 +220,15 @@ async def _advance_save_job(
     job["written"] = int(written or 0)
     job["total_size"] = int(total_size or item.size or 0)
     job["speed_mbs"] = float(speed_mbs or 0.0)
+    if paused:
+        job["state"] = "paused"
+    elif job.get("state") == "paused" and not error and not cancelled:
+        job["state"] = "saving"
     if done and not error and not cancelled:
         job["pct"] = 100
     elif total_size and not error and not cancelled:
         job["pct"] = int(min(100, round(100.0 * written / total_size)))
-    elif not error and not cancelled:
+    elif not error and not cancelled and not paused:
         job["pct"] = 0
     if done or error or cancelled:
         job["done"] = min(job["total"], job["done"] + 1)
@@ -237,7 +246,7 @@ async def _advance_save_job(
             else:
                 job["state"] = "partial"
     finished = job["state"] in ("ready", "failed", "cancelled", "partial")
-    await _save_tracker.notify_progress(job, force=bool(finished or done or error or cancelled))
+    await _save_tracker.notify_progress(job, force=bool(finished or done or error or cancelled or paused))
 
 
 def _progress_bar(ratio: float, width: int = 10) -> str:
@@ -313,14 +322,27 @@ async def _run_download(item: DownloadItem) -> None:
         return
 
     if real_stream_active():
+        existing_doc = await ls.get_doc(item.key)
+        prev_bytes = int((existing_doc or {}).get("progress_bytes") or 0)
+        tot_sz = int((existing_doc or {}).get("size") or item.size or 0)
+        if existing_doc:
+            await ls.upsert_doc(item.key, {"status": "paused", "progress_bytes": prev_bytes})
+        await _advance_save_job(item, written=prev_bytes, total_size=tot_sz, paused=True)
         _queue.appendleft(item)
         _queued_keys.add(item.key)
-        await asyncio.sleep(10.0)
+        await asyncio.sleep(5.0)
         return
 
-    await ls.prune_expired_and_over_budget(policy, reserve_bytes=item.size)
-    file_path = ls.allocate_file_path(policy.directory, item.name, item.key)
-    part_path = file_path + ".part"
+    existing_doc = await ls.get_doc(item.key)
+    prev_path = str((existing_doc or {}).get("file_path") or "")
+    prev_part = prev_path + ".part" if prev_path else ""
+    if prev_path and os.path.isfile(prev_part):
+        file_path = prev_path
+        part_path = prev_part
+    else:
+        await ls.prune_expired_and_over_budget(policy, reserve_bytes=item.size)
+        file_path = ls.allocate_file_path(policy.directory, item.name, item.key)
+        part_path = file_path + ".part"
 
     streamer, index, extras, parallelism, prefetch = await _c.resolve_streamer(
         use_userbot=item.use_userbot, chat_id=item.chat_id, msg_id=item.msg_id,
@@ -334,6 +356,8 @@ async def _run_download(item: DownloadItem) -> None:
             f"File ({total_size / (1024 ** 3):.2f} GB) exceeds Max Storage ({policy.max_gb} GB)."
         )
 
+    resume_raw = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+    start_offset = ((min(resume_raw, total_size)) // _DL_CHUNK_BYTES) * _DL_CHUNK_BYTES
     mime_type = getattr(file_id, "mime_type", None) or item.mime_type or "application/octet-stream"
     await ls.upsert_doc(
         item.key,
@@ -346,7 +370,7 @@ async def _run_download(item: DownloadItem) -> None:
             "size": total_size,
             "mime_type": mime_type,
             "status": "downloading",
-            "progress_bytes": 0,
+            "progress_bytes": start_offset,
             "dl_channel_id": item.dl_id,
             "dl_msg_id": item.msg_id,
             "encoded": item.encoded,
@@ -359,98 +383,118 @@ async def _run_download(item: DownloadItem) -> None:
         "key": item.key,
         "name": item.name,
         "size": total_size,
-        "downloaded": 0,
+        "downloaded": start_offset,
         "started_at": time.time(),
     }
 
-    part_count = math.ceil(total_size / _DL_CHUNK_BYTES)
-    last_part_cut = (total_size % _DL_CHUNK_BYTES) or _DL_CHUNK_BYTES
-    gen = await streamer.prefetch_stream(
-        file_id=file_id,
-        client_index=index,
-        offset=0,
-        first_part_cut=0,
-        last_part_cut=last_part_cut,
-        part_count=part_count,
-        chunk_size=_DL_CHUNK_BYTES,
-        prefetch=prefetch,
-        parallelism=parallelism,
-        stream_id=f"localdl-{item.chat_id}-{item.msg_id}",
-        meta={"prewarm": True, "local_dl": True, "title": item.name},
-        request=None,
-        chat_id=item.chat_id,
-        message_id=item.msg_id,
-        extra_clients=extras,
-    )
-
-    written = 0
-    last_flush = time.time()
-    last_ui_edit = last_flush
-    started_dl = last_flush
+    written = start_offset
     cancelled = False
     yielded_for_stream = False
-    try:
-        if aiofiles is None:
-            raise RuntimeError("aiofiles is unavailable")
-        os.makedirs(os.path.dirname(file_path), exist_ok=True)
-        async with aiofiles.open(part_path, "wb") as fh:
-            async for chunk in gen:
-                if item.key in _cancel_keys:
-                    cancelled = True
-                    break
-                if real_stream_active():
-                    yielded_for_stream = True
-                    break
-                if not chunk:
-                    continue
-                remaining = total_size - written
-                if remaining <= 0:
-                    break
-                if len(chunk) > remaining:
-                    chunk = chunk[:remaining]
-                await fh.write(chunk)
-                written += len(chunk)
-                if _current is not None:
-                    _current["downloaded"] = written
-                now = time.time()
-                if now - last_flush >= 1.5:
-                    last_flush = now
-                    await ls.upsert_doc(item.key, {"progress_bytes": written})
-                if now - last_ui_edit >= 4.5:
-                    last_ui_edit = now
-                    pct = (100.0 * written / total_size) if total_size else 0.0
-                    mb_done = written / (1024 * 1024)
-                    mb_tot = total_size / (1024 * 1024)
-                    spd = mb_done / max(0.1, now - started_dl)
-                    await _advance_save_job(item, written=written, total_size=total_size, speed_mbs=spd)
-                    if item.status_message is not None:
-                        try:
-                            await item.status_message.edit_text(
-                                f"💾 <b>Saving</b> · <code>{escape(item.name)}</code>\n"
-                                f"{_progress_bar(written / total_size)} <b>{pct:.0f}%</b> · "
-                                f"{mb_done:.1f} / {mb_tot:.1f} MB ({spd:.1f} MB/s)",
-                                parse_mode=enums.ParseMode.HTML,
-                                disable_web_page_preview=True,
-                            )
-                        except Exception:
-                            pass
-    except asyncio.CancelledError:
-        cancelled = True
-        raise
-    finally:
+    if resume_raw < total_size:
+        remaining_bytes = max(0, total_size - start_offset)
+        part_count = math.ceil(remaining_bytes / _DL_CHUNK_BYTES)
+        last_part_cut = (total_size % _DL_CHUNK_BYTES) or _DL_CHUNK_BYTES
+        gen = await streamer.prefetch_stream(
+            file_id=file_id,
+            client_index=index,
+            offset=start_offset,
+            first_part_cut=0,
+            last_part_cut=last_part_cut,
+            part_count=part_count,
+            chunk_size=_DL_CHUNK_BYTES,
+            prefetch=prefetch,
+            parallelism=parallelism,
+            stream_id=f"localdl-{item.chat_id}-{item.msg_id}",
+            meta={"prewarm": True, "local_dl": True, "title": item.name},
+            request=None,
+            chat_id=item.chat_id,
+            message_id=item.msg_id,
+            extra_clients=extras,
+        )
+
+        last_flush = time.time()
+        last_ui_edit = last_flush
+        started_dl = last_flush
+        await _advance_save_job(item, written=written, total_size=total_size)
         try:
-            await gen.aclose()
-        except Exception:
-            pass
-        if cancelled or yielded_for_stream:
-            ls._remove_file_quiet(part_path)
+            if aiofiles is None:
+                raise RuntimeError("aiofiles is unavailable")
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
+            open_mode = "r+b" if start_offset > 0 and os.path.isfile(part_path) else "wb"
+            async with aiofiles.open(part_path, open_mode) as fh:
+                if open_mode == "r+b":
+                    await fh.truncate(start_offset)
+                    await fh.seek(start_offset)
+                async for chunk in gen:
+                    if item.key in _cancel_keys:
+                        cancelled = True
+                        break
+                    if real_stream_active():
+                        yielded_for_stream = True
+                        break
+                    if not chunk:
+                        continue
+                    remaining = total_size - written
+                    if remaining <= 0:
+                        break
+                    if len(chunk) > remaining:
+                        chunk = chunk[:remaining]
+                    await fh.write(chunk)
+                    written += len(chunk)
+                    if _current is not None:
+                        _current["downloaded"] = written
+                    now = time.time()
+                    if now - last_flush >= 1.5:
+                        last_flush = now
+                        await ls.upsert_doc(item.key, {"progress_bytes": written})
+                    if now - last_ui_edit >= 4.5:
+                        last_ui_edit = now
+                        pct = (100.0 * written / total_size) if total_size else 0.0
+                        mb_done = written / (1024 * 1024)
+                        mb_tot = total_size / (1024 * 1024)
+                        spd = ((written - start_offset) / (1024 * 1024)) / max(0.1, now - started_dl)
+                        await _advance_save_job(item, written=written, total_size=total_size, speed_mbs=spd)
+                        if item.status_message is not None:
+                            try:
+                                await item.status_message.edit_text(
+                                    f"💾 <b>Saving</b> · <code>{escape(item.name)}</code>\n"
+                                    f"{_progress_bar(written / total_size)} <b>{pct:.0f}%</b> · "
+                                    f"{mb_done:.1f} / {mb_tot:.1f} MB ({spd:.1f} MB/s)",
+                                    parse_mode=enums.ParseMode.HTML,
+                                    disable_web_page_preview=True,
+                                )
+                            except Exception:
+                                pass
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            try:
+                await gen.aclose()
+            except Exception:
+                pass
+            if cancelled:
+                ls._remove_file_quiet(part_path)
+    else:
+        written = total_size
 
     if yielded_for_stream:
-        await ls.delete_local_file(item.key)
+        await ls.upsert_doc(item.key, {"status": "paused", "progress_bytes": written})
+        await _advance_save_job(item, written=written, total_size=total_size, paused=True)
+        if item.status_message is not None:
+            pct = 100.0 * written / total_size if total_size else 0.0
+            try:
+                await item.status_message.edit_text(
+                    f"⏸ <b>Paused ({pct:.0f}%)</b> · <code>{escape(item.name)}</code>\n"
+                    "<i>Resumes automatically when streaming ends</i>",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except Exception:
+                pass
         if item.key not in _queued_keys:
             _queue.appendleft(item)
             _queued_keys.add(item.key)
-        await asyncio.sleep(10.0)
+        await asyncio.sleep(5.0)
         return
 
     if cancelled:
@@ -1171,7 +1215,7 @@ async def _on_op_sv(client: Client, cq: CallbackQuery, parts: List[str], token: 
         await cq.answer("💾 Already saved on storage")
         return
     key = ls.make_key(chat_id, msg_id)
-    if (cur_job and cur_job.get("state") == "saving") or key in _queued_keys or (_current and _current.get("key") == key):
+    if (cur_job and cur_job.get("state") in ("saving", "paused")) or key in _queued_keys or (_current and _current.get("key") == key):
         await cq.answer(existing_toast or "⏳ Already queued / downloading")
         return
 
@@ -1186,6 +1230,9 @@ async def _on_op_sv(client: Client, cq: CallbackQuery, parts: List[str], token: 
         if st in ("failed", "cancelled"):
             lbl = "↓Save"
             _remember_msg_live(msg, saved=False, save_label=lbl)
+        elif st == "paused":
+            lbl = f"⏸ {job.get('pct', 0)}%"
+            _remember_msg_live(msg, save_label=lbl)
         else:
             lbl = f"↓ {job.get('pct', 0)}%"
             _remember_msg_live(msg, save_label=lbl)
@@ -1379,7 +1426,7 @@ async def _on_op_sb(client: Client, cq: CallbackQuery, parts: List[str], token: 
     job_id = f"b:{batch_id}"
     existing_toast = get_save_job_toast(job_id)
     cur_job = _save_tracker.get(job_id)
-    if existing_toast and cur_job and cur_job.get("state") == "saving":
+    if existing_toast and cur_job and cur_job.get("state") in ("saving", "paused"):
         await cq.answer(existing_toast)
         return
     cur_rt = _live_msg_route(msg)
@@ -1405,6 +1452,8 @@ async def _on_op_sb(client: Client, cq: CallbackQuery, parts: List[str], token: 
         elif st in ("failed", "cancelled", "partial"):
             ok_n = max(0, int(job.get("done", 0)) - int(job.get("errors", 0)))
             lbl = "↓Save" if ok_n == 0 else f"⚠ {ok_n}/{job['total']}"
+        elif st == "paused":
+            lbl = f"⏸ {job['done']}/{job['total']}"
         else:
             lbl = f"↓ {job['done']}/{job['total']}"
         _remember_msg_live(msg, saved=is_done, save_label=lbl)

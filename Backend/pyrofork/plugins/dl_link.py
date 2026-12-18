@@ -207,10 +207,12 @@ async def _resolve_auto_entry(
     *,
     force_lan: bool = False,
     check_dl_forward: bool = True,
+    on_wait=None,
 ):
     """Build normalized batch entry for Pool copy, DL-Channel forward, or Userbot mode."""
     info = await _c.resolve_media_target(
-        client, target, dl_id=dl_id, check_dl_forward=check_dl_forward, encode_payload=True,
+        client, target, dl_id=dl_id, check_dl_forward=check_dl_forward,
+        encode_payload=True, on_wait=on_wait,
     )
     if info is None:
         return None
@@ -258,11 +260,13 @@ async def _send_pool_link(
         token=token, encoded=info["encoded"], name=info["name"],
         size=info["size"], unique_id=info.get("file_unique_id"),
     )
-    await _c.reply_with_safe_markup(
+    sent_msg = await _c.reply_with_safe_markup(
         message,
         _c.format_pool_reply(info["name"], info["size"], info["links"], info["pooled"]),
         markup=markup,
     )
+    if sent_msg is not None and getattr(target, "chat", None) is not None and getattr(target, "id", None):
+        await _c.delete_dm_messages(client, target.chat.id, [target.id])
 
 
 #----- Batch pooling (pool mode auto-link)
@@ -295,19 +299,24 @@ async def _resolve_batch_entries(
     *,
     force_lan: bool = False,
     on_step=None,
+    on_wait=None,
 ) -> list[dict]:
     entries = []
+    pace_copies = dl_id is not None and len(targets) >= 18
     for idx, target in enumerate(targets, 1):
         media = media_of(target)
         if media is None:
             continue
         name, size = media
         try:
+            wait_cb = (lambda sec, i=idx: on_wait(sec, len(entries), len(targets))) if on_wait is not None else None
             info = await _resolve_auto_entry(
-                client, target, token, dl_id, force_lan=force_lan
+                client, target, token, dl_id, force_lan=force_lan, on_wait=wait_cb
             )
             if info:
                 entries.append(info)
+                if pace_copies and not info.get("pooled") and idx < len(targets):
+                    await asyncio.sleep(0.2)
         except Exception as e:
             entries.append({
                 "name": name,
@@ -425,6 +434,8 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
         await _safe_delete_msg(sent_msg)
     else:
         window["first_reply"] = sent_msg
+        if dl_id is not None and sent_msg is not None and getattr(message, "chat", None) is not None:
+            await _c.delete_dm_messages(client, message.chat.id, [message.id])
 
 
 async def _batch_timer(user_id: int) -> None:
@@ -442,7 +453,7 @@ async def _flush_batch(user_id: int) -> None:
     first_done = window.get("first_done")
     if first_done is not None and not first_done.is_set():
         try:
-            await asyncio.wait_for(first_done.wait(), timeout=15.0)
+            await asyncio.wait_for(first_done.wait(), timeout=90.0)
         except asyncio.TimeoutError:
             pass
     window["flushed"] = True
@@ -470,7 +481,20 @@ async def _flush_batch(user_id: int) -> None:
             except Exception:
                 pass
 
-    held_entries = await _resolve_batch_entries(client, held, token, dl_id, on_step=_on_step)
+    async def _on_wait(wait_s: float, done_held: int, _held_total: int) -> None:
+        if status_msg is not None and hasattr(status_msg, "edit_text"):
+            try:
+                await status_msg.edit_text(
+                    f"⏳ <b>Telegram rate limit</b> (waiting {wait_s:.0f}s)… "
+                    f"{len(sent_entries) + done_held}/{total_all}",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except Exception:
+                pass
+
+    held_entries = await _resolve_batch_entries(
+        client, held, token, dl_id, on_step=_on_step, on_wait=_on_wait,
+    )
     entries = sent_entries + held_entries
     if not entries:
         await _safe_delete_msg(status_msg)
@@ -479,6 +503,12 @@ async def _flush_batch(user_id: int) -> None:
     await _send_batch_summary(anchor, token, entries, _batch_mode_note(dl_id))
     await _safe_delete_msg(status_msg)
     await _safe_delete_msg(window.get("first_reply"))
+    if dl_id is not None and getattr(anchor, "chat", None) is not None:
+        clean_src_ids = [
+            int(e["src_msg_id"]) for e in entries
+            if not e.get("error") and int(e.get("src_msg_id") or 0) > 0
+        ]
+        await _c.delete_dm_messages(client, anchor.chat.id, clean_src_ids)
 
 
 async def send_link(
@@ -503,6 +533,12 @@ async def send_link(
         await _send_batch_summary(
             message, token, entries, _batch_mode_note(dl_id), force_lan=force_lan
         )
+        if dl_id is not None and getattr(target, "chat", None) is not None:
+            clean_ids = [
+                int(e["src_msg_id"]) for e in entries
+                if not e.get("error") and int(e.get("src_msg_id") or 0) > 0
+            ]
+            await _c.delete_dm_messages(client, target.chat.id, clean_ids)
         return
 
     if dl_id is not None:

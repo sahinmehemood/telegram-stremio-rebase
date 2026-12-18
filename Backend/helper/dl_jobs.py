@@ -163,12 +163,13 @@ class BackgroundJobTracker:
         self,
         job_ids: Optional[Iterable[str]] = None,
         *,
-        from_state: str = "saving",
+        from_state: str | tuple[str, ...] = ("saving", "paused"),
         to_state: str = "cancelled",
         dispatch_async: bool = True,
     ) -> list[Dict[str, Any]]:
         """Transition matching active-generation jobs and optionally notify async."""
         ids = set(job_ids) if job_ids is not None else set(self.jobs.keys())
+        states = (from_state,) if isinstance(from_state, str) else tuple(from_state)
         updated: list[Dict[str, Any]] = []
         loop = None
         if dispatch_async:
@@ -178,7 +179,7 @@ class BackgroundJobTracker:
                 loop = None
         for jid in ids:
             job = self.get(jid)
-            if not job or job.get("state") != from_state:
+            if not job or job.get("state") not in states:
                 continue
             job["state"] = to_state
             updated.append(job)

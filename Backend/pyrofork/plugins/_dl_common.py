@@ -10,10 +10,12 @@ circular imports and no duplicated resolution logic.
 
 from __future__ import annotations
 
+import asyncio
+import re
 import sys
 import time
 from html import escape
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlparse
 
 from pyrogram import Client, enums
@@ -588,6 +590,63 @@ def is_button_url_error(exc: Exception) -> bool:
     return any(tok in msg for tok in ("BUTTON_URL_INVALID", "URL_INVALID", "REPLY_MARKUP_INVALID", "WEBMARKUP"))
 
 
+_FLOOD_WAIT_RE = re.compile(r"(?:FLOOD_WAIT_|wait of )(\d+)", re.IGNORECASE)
+
+
+def _extract_flood_seconds(exc: Exception) -> Optional[float]:
+    val = getattr(exc, "value", None)
+    if val is not None:
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            pass
+    m = _FLOOD_WAIT_RE.search(str(exc))
+    return float(m.group(1)) if m else None
+
+
+async def call_with_flood_wait(
+    fn,
+    *args,
+    max_retries: int = 4,
+    on_wait=None,
+    **kwargs,
+):
+    """Run an async Telegram call, sleeping cleanly through FloodWait before retrying."""
+    for attempt in range(max_retries + 1):
+        try:
+            return await fn(*args, **kwargs)
+        except Exception as exc:
+            wait_s = _extract_flood_seconds(exc)
+            if wait_s is None or attempt >= max_retries:
+                raise
+            sleep_s = min(max(1.0, wait_s + 1.0), 300.0)
+            if on_wait is not None:
+                try:
+                    await on_wait(sleep_s)
+                except Exception:
+                    pass
+            await asyncio.sleep(sleep_s)
+
+
+async def delete_dm_messages(client: Any, chat_id: int, msg_ids: Sequence[int]) -> int:
+    """Best-effort cleanup of redundant source file messages in Bot DM (chunks of 100)."""
+    if client is None or not chat_id:
+        return 0
+    unique_ids = list(dict.fromkeys(int(m) for m in msg_ids if int(m or 0) > 0))
+    if not unique_ids:
+        return 0
+    deleted = 0
+    if hasattr(client, "delete_messages"):
+        for idx in range(0, len(unique_ids), 100):
+            batch = unique_ids[idx:idx + 100]
+            try:
+                await call_with_flood_wait(client.delete_messages, int(chat_id), batch, max_retries=1)
+                deleted += len(batch)
+            except Exception:
+                pass
+    return deleted
+
+
 async def reply_with_safe_markup(msg: Message, text: str, markup: Any = None):
     kw: Dict[str, Any] = {
         "quote": True,
@@ -597,15 +656,22 @@ async def reply_with_safe_markup(msg: Message, text: str, markup: Any = None):
     if markup is not None:
         kw["reply_markup"] = markup
     try:
-        return await msg.reply_text(text, **kw)
+        return await call_with_flood_wait(msg.reply_text, text, max_retries=2, **kw)
     except Exception as exc:
+        msg_up = str(exc).upper()
+        if any(tok in msg_up for tok in ("MESSAGE_ID_INVALID", "REPLY_MESSAGE_NOT_FOUND")):
+            kw["quote"] = False
+            try:
+                return await call_with_flood_wait(msg.reply_text, text, max_retries=2, **kw)
+            except Exception:
+                pass
         if markup is not None and is_button_url_error(exc):
             stripped = strip_url_buttons(markup)
             if stripped is not None:
                 kw["reply_markup"] = stripped
             else:
                 kw.pop("reply_markup", None)
-            return await msg.reply_text(text, **kw)
+            return await call_with_flood_wait(msg.reply_text, text, max_retries=2, **kw)
         raise
 
 
@@ -613,7 +679,7 @@ async def safe_edit_markup(msg: Optional[Message], markup: Any) -> None:
     if msg is None:
         return
     try:
-        await msg.edit_reply_markup(markup)
+        await call_with_flood_wait(msg.edit_reply_markup, markup, max_retries=2)
     except Exception:
         pass
 
@@ -764,6 +830,7 @@ async def resolve_media_target(
     dl_id: Optional[int] = None,
     check_dl_forward: bool = False,
     encode_payload: bool = False,
+    on_wait=None,
 ) -> Optional[Dict[str, Any]]:
     """Resolve Pool-copy vs Userbot DM target into normalized chat/msg/payload metadata."""
     media = media_of(target)
@@ -782,7 +849,7 @@ async def resolve_media_target(
             pooled = True
         else:
             copy_fn = dl_override("_pool_copy", pool_copy)
-            msg_id, pooled = await copy_fn(client, target, dl_id)
+            msg_id, pooled = await call_with_flood_wait(copy_fn, client, target, dl_id, on_wait=on_wait)
         chat_id = int(dl_id)
         use_userbot = False
         payload = pool_payload(dl_id, msg_id)

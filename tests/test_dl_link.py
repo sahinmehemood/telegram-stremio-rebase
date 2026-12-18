@@ -1363,6 +1363,169 @@ def test_refactored_local_download_and_prewarm_plugins():
         dl._c.register_dl_link_module(dl)
 
 
+def test_floodwait_retry_pool_dm_cleanup_and_save_part_resume():
+    reset()
+    STUBS.settings.dl_channel_id = str(DL_ID)
+
+    # 1) call_with_flood_wait retries FloodWait and notifies on_wait callback
+    waits = []
+    attempts = {"n": 0}
+
+    async def _flaky_copy(*args, **kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("FLOOD_WAIT_0: wait of 0 seconds required")
+        return 808, False
+
+    async def _check_fw_and_dm():
+        orig_sleep = dl._c.asyncio.sleep
+        dl._c.asyncio.sleep = lambda _s: orig_sleep(0)
+        try:
+            res = await dl._c.call_with_flood_wait(
+                _flaky_copy, on_wait=lambda s: orig_sleep(0) if waits.append(s) is None else None
+            )
+            assert res == (808, False) and attempts["n"] == 2 and waits == [1.0]
+        finally:
+            dl._c.asyncio.sleep = orig_sleep
+
+        # 2) Pool mode auto-deletes forwarded DM messages cleanly; Userbot mode keeps them
+        deleted_batches = []
+
+        class _PoolClient(FakeClient):
+            async def copy_message(self, chat_id, from_chat_id, message_id):
+                return SimpleNamespace(id=9000 + message_id)
+
+            async def delete_messages(self, chat_id, msg_ids):
+                deleted_batches.append((chat_id, list(msg_ids)))
+
+        c = _PoolClient()
+        m = FakeMessage(mid=42, user=FakeUser(OWNER), document=FakeMedia("Ep01.mkv", 2048, "UQ_DEL1"))
+        await dl._send_pool_link(c, m, m, "TOK1", DL_ID)
+        assert deleted_batches == [(OWNER, [42])]
+
+        deleted_batches.clear()
+        STUBS.settings.dl_channel_id = ""
+        m_ub = FakeMessage(mid=43, user=FakeUser(OWNER), document=FakeMedia("Ep02.mkv", 2048, "UQ_UB1"))
+        await dl.send_link(c, m_ub, m_ub)
+        assert deleted_batches == []  # Userbot mode NEVER deletes source DM files
+        STUBS.settings.dl_channel_id = str(DL_ID)
+
+    run(_check_fw_and_dm())
+
+    # 3) Local Save Option A: real_stream_active pauses keeping .part & resumes from aligned offset
+    import os
+    import tempfile
+    import aiofiles
+    saved_mods = dict(sys.modules)
+    try:
+        sys.modules["aiofiles"] = aiofiles
+        ls_mod = load_module("Backend.helper.local_storage", ROOT / "Backend/helper/local_storage.py")
+        dj_mod = load_module("Backend.helper.dl_jobs", ROOT / "Backend/helper/dl_jobs.py")
+        cdl = types.ModuleType("Backend.helper.custom_dl")
+        cdl.ACTIVE_STREAMS = {}
+        helper_pkg = sys.modules.setdefault("Backend.helper", types.ModuleType("Backend.helper"))
+        helper_pkg.local_storage = ls_mod
+        helper_pkg.dl_jobs = dj_mod
+        helper_pkg.custom_dl = cdl
+        sys.modules.update({
+            "Backend.helper.local_storage": ls_mod,
+            "Backend.helper.dl_jobs": dj_mod,
+            "Backend.helper.custom_dl": cdl,
+        })
+        plugins_pkg = types.ModuleType("Backend.pyrofork.plugins")
+        plugins_pkg.__path__ = [str(ROOT / "Backend/pyrofork/plugins")]
+        sys.modules["Backend.pyrofork.plugins"] = plugins_pkg
+        common_mod = load_module("Backend.pyrofork.plugins._dl_common", ROOT / "Backend/pyrofork/plugins/_dl_common.py")
+        plugins_pkg._dl_common = common_mod
+        ld_hooks = load_module("Backend.pyrofork.plugins.local_download_hooks", ROOT / "Backend/pyrofork/plugins/local_download_hooks.py")
+        coll = FakeColl()
+        sys.modules["Backend.db"].dbs = {"tracking": {
+            "local_media_map": coll,
+            "dl_playlists": FakeColl(),
+            "dl_link_map": FakeColl(),
+        }}
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            STUBS.settings.local_dl_enabled = True
+            STUBS.settings.local_dl_dir = tmpd
+            STUBS.settings.local_dl_max_gb = 20
+            STUBS.settings.local_dl_expire_days = 3
+            STUBS.settings.to_dict = lambda: dict(vars(STUBS.settings))
+
+            chunk_sz = ld_hooks._DL_CHUNK_BYTES
+            full_data = (b"A" * chunk_sz) + (b"B" * (chunk_sz // 2))
+            total_sz = len(full_data)
+            streaming_now = {"active": False}
+            offsets_seen = []
+
+            class _FakeStreamer:
+                async def get_file_properties(self, chat_id, message_id):
+                    return SimpleNamespace(file_size=total_sz, mime_type="video/x-matroska")
+
+                async def prefetch_stream(self, **kw):
+                    off = kw["offset"]
+                    offsets_seen.append(off)
+
+                    async def _gen():
+                        if off == 0:
+                            yield full_data[:chunk_sz]
+                            streaming_now["active"] = True
+                            yield b"IGNORED_BECAUSE_YIELDED"
+                        else:
+                            yield full_data[off:]
+
+                    return _gen()
+
+            orig_res = ld_hooks._c.resolve_streamer
+            orig_rsa = ld_hooks.real_stream_active
+            async def _fake_res(**_k):
+                return (_FakeStreamer(), 0, [], 1, 1)
+            ld_hooks._c.resolve_streamer = _fake_res
+            ld_hooks.real_stream_active = lambda: streaming_now["active"]
+
+            async def _run_pause_resume():
+                ld_hooks._queue.clear()
+                ld_hooks._queued_keys.clear()
+                ld_hooks._SAVE_JOBS.clear()
+                it = ld_hooks.DownloadItem(
+                    key="1:777", chat_id=1, msg_id=777, size=total_sz, name="ResumeEp.mkv",
+                    mime_type="video/x-matroska", file_unique_id="UQ_RES", use_userbot=False,
+                    token="TOK", encoded="ENC", reply_chat_id=1, reply_msg_id=1,
+                    silent=True, job_id="s:1:777",
+                )
+                ld_hooks.register_save_job("s:1:777", 1)
+                orig_sleep = ld_hooks.asyncio.sleep
+                ld_hooks.asyncio.sleep = lambda _s: orig_sleep(0)
+                try:
+                    await ld_hooks._run_download(it)
+                    # Paused mid-transfer: .part stays intact, state is "paused" (not restarted at 0%)
+                    part_p = os.path.join(tmpd, "ResumeEp.mkv.part")
+                    assert os.path.isfile(part_p) and os.path.getsize(part_p) == chunk_sz
+                    assert ld_hooks._SAVE_JOBS["s:1:777"]["state"] == "paused"
+                    assert "Paused" in (ld_hooks.get_save_job_toast("s:1:777") or "")
+                    # Stop streaming -> resume from offset == chunk_sz and complete!
+                    streaming_now["active"] = False
+                    resumed_item = ld_hooks._queue.popleft()
+                    ld_hooks._queued_keys.discard(resumed_item.key)
+                    await ld_hooks._run_download(resumed_item)
+                    assert offsets_seen == [0, chunk_sz], offsets_seen
+                    final_p = os.path.join(tmpd, "ResumeEp.mkv")
+                    assert os.path.isfile(final_p) and open(final_p, "rb").read() == full_data
+                    assert ld_hooks._SAVE_JOBS["s:1:777"]["state"] == "ready"
+                finally:
+                    ld_hooks.asyncio.sleep = orig_sleep
+
+            try:
+                run(_run_pause_resume())
+            finally:
+                ld_hooks._c.resolve_streamer = orig_res
+                ld_hooks.real_stream_active = orig_rsa
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved_mods)
+        dl._c.register_dl_link_module(dl)
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
