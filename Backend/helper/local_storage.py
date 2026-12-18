@@ -320,7 +320,7 @@ async def list_local_files(limit: int = 200) -> List[dict]:
                 if doc.get("_id"):
                     stale_keys.append(doc["_id"])
                 continue
-            if status == "downloading":
+            if status in ("downloading", "paused"):
                 started = float(doc.get("queued_at") or 0)
                 if started and (now - started) > 6 * 3600 and not os.path.isfile((doc.get("file_path") or "") + ".part"):
                     if doc.get("_id"):

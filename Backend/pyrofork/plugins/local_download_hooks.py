@@ -220,9 +220,12 @@ async def _advance_save_job(
     job["written"] = int(written or 0)
     job["total_size"] = int(total_size or item.size or 0)
     job["speed_mbs"] = float(speed_mbs or 0.0)
+    was_paused = job.get("state") == "paused"
     if paused:
+        if was_paused:
+            return
         job["state"] = "paused"
-    elif job.get("state") == "paused" and not error and not cancelled:
+    elif was_paused and not error and not cancelled:
         job["state"] = "saving"
     if done and not error and not cancelled:
         job["pct"] = 100
@@ -589,11 +592,26 @@ async def _run_download(item: DownloadItem) -> None:
         )
 
 
+def _cleanup_cancelled_keys(keys: set[str]) -> None:
+    if not keys:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    for k in keys:
+        try:
+            loop.create_task(ls.delete_local_file(k))
+        except Exception:
+            pass
+
+
 def cancel_local_downloads(key: Optional[str] = None) -> int:
     """Cancel a specific download by key, or all active/queued downloads when key is None."""
     if key is None:
         dropped = len(_queue)
         cancelled_jids = {getattr(it, "job_id", "") for it in _queue if getattr(it, "job_id", "")}
+        cancelled_keys = {it.key for it in _queue}
         _queue.clear()
         _queued_keys.clear()
         if _current is not None:
@@ -602,10 +620,12 @@ def cancel_local_downloads(key: Optional[str] = None) -> int:
         if _active_task is not None and not _active_task.done():
             _active_task.cancel()
         else:
-            _save_tracker.mark_cancelled(cancelled_jids, from_state="saving", to_state="cancelled")
+            _save_tracker.mark_cancelled(cancelled_jids, to_state="cancelled")
+        _cleanup_cancelled_keys(cancelled_keys)
         return dropped
     count = 0
     cancelled_jids: set[str] = set()
+    cancelled_keys: set[str] = set()
     if _current and _current.get("key") == key:
         _cancel_keys.add(key)
         if _active_task is not None and not _active_task.done():
@@ -616,13 +636,15 @@ def cancel_local_downloads(key: Optional[str] = None) -> int:
         it = _queue.popleft()
         if it.key == key:
             _queued_keys.discard(key)
+            cancelled_keys.add(it.key)
             if getattr(it, "job_id", ""):
                 cancelled_jids.add(it.job_id)
             count += 1
         else:
             kept.append(it)
     _queue.extend(kept)
-    _save_tracker.mark_cancelled(cancelled_jids, from_state="saving", to_state="cancelled")
+    _save_tracker.mark_cancelled(cancelled_jids, to_state="cancelled")
+    _cleanup_cancelled_keys(cancelled_keys)
     return count
 
 

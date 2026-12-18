@@ -1487,13 +1487,16 @@ def test_floodwait_retry_pool_dm_cleanup_and_save_part_resume():
                 ld_hooks._queue.clear()
                 ld_hooks._queued_keys.clear()
                 ld_hooks._SAVE_JOBS.clear()
+                progress_events = []
                 it = ld_hooks.DownloadItem(
                     key="1:777", chat_id=1, msg_id=777, size=total_sz, name="ResumeEp.mkv",
                     mime_type="video/x-matroska", file_unique_id="UQ_RES", use_userbot=False,
                     token="TOK", encoded="ENC", reply_chat_id=1, reply_msg_id=1,
                     silent=True, job_id="s:1:777",
                 )
-                ld_hooks.register_save_job("s:1:777", 1)
+                async def _rec_prog(j):
+                    progress_events.append(j["state"])
+                ld_hooks.register_save_job("s:1:777", 1, on_progress=_rec_prog)
                 orig_sleep = ld_hooks.asyncio.sleep
                 ld_hooks.asyncio.sleep = lambda _s: orig_sleep(0)
                 try:
@@ -1503,6 +1506,12 @@ def test_floodwait_retry_pool_dm_cleanup_and_save_part_resume():
                     assert os.path.isfile(part_p) and os.path.getsize(part_p) == chunk_sz
                     assert ld_hooks._SAVE_JOBS["s:1:777"]["state"] == "paused"
                     assert "Paused" in (ld_hooks.get_save_job_toast("s:1:777") or "")
+                    # Subsequent 5s poll while streaming stays active MUST NOT spam Telegram with paused edits
+                    paused_before = progress_events.count("paused")
+                    paused_item = ld_hooks._queue.popleft()
+                    ld_hooks._queued_keys.discard(paused_item.key)
+                    await ld_hooks._run_download(paused_item)
+                    assert progress_events.count("paused") == paused_before
                     # Stop streaming -> resume from offset == chunk_sz and complete!
                     streaming_now["active"] = False
                     resumed_item = ld_hooks._queue.popleft()
@@ -1512,6 +1521,19 @@ def test_floodwait_retry_pool_dm_cleanup_and_save_part_resume():
                     final_p = os.path.join(tmpd, "ResumeEp.mkv")
                     assert os.path.isfile(final_p) and open(final_p, "rb").read() == full_data
                     assert ld_hooks._SAVE_JOBS["s:1:777"]["state"] == "ready"
+                    # Cancelling a paused queued download transitions state to cancelled
+                    ld_hooks.register_save_job("s:1:778", 1)
+                    ld_hooks._SAVE_JOBS["s:1:778"]["state"] = "paused"
+                    it2 = ld_hooks.DownloadItem(
+                        key="1:778", chat_id=1, msg_id=778, size=1024, name="Can.mkv",
+                        mime_type="video/x-matroska", file_unique_id="UQ_C", use_userbot=False,
+                        token="TOK", encoded="ENC", reply_chat_id=1, reply_msg_id=1,
+                        silent=True, job_id="s:1:778",
+                    )
+                    ld_hooks._queue.append(it2)
+                    ld_hooks._queued_keys.add(it2.key)
+                    assert ld_hooks.cancel_local_downloads("1:778") == 1
+                    assert ld_hooks._SAVE_JOBS["s:1:778"]["state"] == "cancelled"
                 finally:
                     ld_hooks.asyncio.sleep = orig_sleep
 
