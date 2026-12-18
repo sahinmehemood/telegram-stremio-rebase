@@ -509,13 +509,13 @@ _EXPLICIT_EP_PATTERN = re.compile(
     r"(?:^|[\W_])(?:[Ee][Pp](?:isode)?\.?\s*|#[ ]*|[Ee])(\d{1,4})(?=\D|$)"
 )
 _NOISE_TOKENS_RE = re.compile(
-    r"\b(?:480|720|1080|1440|2160|[48]k)\b|"
-    r"\b(?:480|720|1080|1440|2160)p\b|"
-    r"\b(?:x264|x265|h\.?264|h\.?265|av1|hevc|avc|aac|ac3|eac3|dts|ddp?\d(?:\.\d)?|"
-    r"8bit|10bit|12bit|\d{2,3}fps|v\d+)\b|"
-    r"\b(?:19\d{2}|20\d{2})(?:[-./]\d{1,2}(?:[-./]\d{1,2})?)?\b|"
+    r"(?<![A-Za-z0-9])(?:480|720|1080|1440|2160|[48]k)(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])(?:480|720|1080|1440|2160)p(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])(?:x264|x265|h\.?264|h\.?265|av1|hevc|avc|aac|ac3|eac3|dts|ddp?\d(?:\.\d)?|"
+    r"8bit|10bit|12bit|\d{2,3}fps|v\d+)(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])(?:19\d{2}|20\d{2})(?:[-./]\d{1,2}(?:[-./]\d{1,2})?)?(?![A-Za-z0-9])|"
     r"[\[(][0-9a-fA-F]{6,8}[\])]|"
-    r"\b\d+(?:\.\d+)?\s*(?:gb|mb|kb|gib|mib|kib)\b",
+    r"(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*(?:gb|mb|kb|gib|mib|kib)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _BARE_EP_PATTERNS = (

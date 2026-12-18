@@ -6,7 +6,7 @@ import secrets
 import time
 from collections import deque
 from contextvars import ContextVar
-from typing import Dict
+from typing import Dict, Optional
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -627,11 +627,35 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
             _pool.reset(_pool_token)
 
 
-async def _try_serve_local(request: Request, chat_id: int, msg_id: int):
+async def _try_serve_local(
+    request: Request,
+    chat_id: int,
+    msg_id: int,
+    *,
+    unique_id: Optional[str] = None,
+    name: str = "",
+    size: int = 0,
+):
     """Serve an HTTP Range response straight from local storage when ready."""
     if ls is None:
         return None
     local_entry = await ls.get_ready_file(chat_id, msg_id)
+    if local_entry is None and str(chat_id).startswith("-100"):
+        try:
+            from Backend import db as _db
+            tracking = (getattr(_db, "dbs", None) or {}).get("tracking")
+            if tracking is not None:
+                dd = await tracking["dl_link_map"].find_one({"msg_id": int(msg_id)})
+                if dd:
+                    unique_id = unique_id or dd.get("_id")
+                    name = name or str(dd.get("name") or "")
+                    size = size or int(dd.get("size") or 0)
+        except Exception:
+            pass
+    if local_entry is None and hasattr(ls, "find_ready_any") and (unique_id or (name and int(size or 0) > 0)):
+        local_entry = await ls.find_ready_any(
+            chat_id=chat_id, msg_id=msg_id, unique_id=unique_id, name=name, size=int(size or 0),
+        )
     if local_entry is None:
         return None
     file_path = local_entry["file_path"]
@@ -661,6 +685,16 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
         return local_resp
     index, streamer, file_id = await _db_client(lambda s: s.get_file_properties(chat_id=chat_id, message_id=msg_id))
     file_size = file_id.file_size
+    file_name, mime_type = _resolve_filename_mime(file_id)
+    decoded_name = unquote(request.path_params.get("name", ""))
+    local_resp = await _try_serve_local(
+        request, chat_id, msg_id,
+        unique_id=getattr(file_id, "file_unique_id", None),
+        name=file_name or decoded_name,
+        size=int(file_size or 0),
+    )
+    if local_resp is not None:
+        return local_resp
     range_header = request.headers.get("Range", "")
     start, end = parse_range_header(range_header, file_size)
     req_length = end - start + 1
@@ -670,9 +704,7 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     last_part_cut = (end % chunk_size) + 1
     part_count = 0 if end < start else ((end // chunk_size) - (offset // chunk_size) + 1)
     stream_id = secrets.token_hex(8)
-    decoded_name = unquote(request.path_params.get("name", ""))
     final_title = await _lookup_title(stream_id_hash, decoded_name)
-    file_name, mime_type = _resolve_filename_mime(file_id)
     meta = {
         "request_path": str(request.url.path),
         "client_host": request.client.host if request.client else None,
@@ -785,6 +817,15 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
         raise HTTPException(status_code=404, detail="File not accessible via Global Search")
 
     file_size = file_id.file_size
+    file_name, mime_type = _resolve_filename_mime(file_id)
+    local_resp = await _try_serve_local(
+        request, chat_id, msg_id,
+        unique_id=getattr(file_id, "file_unique_id", None),
+        name=file_name or unquote(request.path_params.get("name", "")),
+        size=int(file_size or 0),
+    )
+    if local_resp is not None:
+        return local_resp
     range_header = request.headers.get("Range", "")
     start, end = parse_range_header(range_header, file_size)
     req_length = end - start + 1
@@ -794,8 +835,6 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
     last_part_cut = (end % chunk_size) + 1
     part_count = 0 if end < start else ((end // chunk_size) - (offset // chunk_size) + 1)
     stream_id = secrets.token_hex(8)
-
-    file_name, mime_type = _resolve_filename_mime(file_id)
     meta = {
         "request_path": str(request.url.path),
         "client_host": request.client.host if request.client else None,

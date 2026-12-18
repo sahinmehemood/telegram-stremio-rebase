@@ -761,11 +761,15 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
             window["status_started"] = True
             try:
                 anchor = window.get("first_msg") or message
-                window["status_msg"] = await anchor.reply_text(
+                smsg = await anchor.reply_text(
                     "⏳ <b>Collecting files…</b>",
                     quote=True,
                     parse_mode=enums.ParseMode.HTML,
                 )
+                if window.get("flushed"):
+                    await _safe_delete_msg(smsg)
+                else:
+                    window["status_msg"] = smsg
             except Exception:
                 pass
         return
@@ -773,11 +777,13 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     if media_of(message) is None:
         return
 
+    first_done = asyncio.Event()
     window = {
         "sent": [],
         "held": [],
         "first_msg": message,
         "first_reply": None,
+        "first_done": first_done,
         "status_msg": None,
         "status_started": False,
         "flushed": False,
@@ -788,10 +794,13 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     try:
         info = await _resolve_auto_entry(client, message, token, dl_id)
     except Exception as e:
+        first_done.set()
         if not window["held"]:
             _batch_windows.pop(user_id, None)
         else:
-            window["task"] = asyncio.create_task(_batch_timer(user_id))
+            task = window.get("task")
+            if task is None or task.done():
+                window["task"] = asyncio.create_task(_batch_timer(user_id))
         await message.reply_text(
             _pool_copy_error_reply(e) if dl_id is not None else f"⚠️ {escape(str(e))}",
             quote=True,
@@ -799,6 +808,7 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
         )
         return
     window["sent"].append(info)
+    first_done.set()
     task = window.get("task")
     if task is None or task.done():
         window["task"] = asyncio.create_task(_batch_timer(user_id))
@@ -841,6 +851,12 @@ async def _flush_batch(user_id: int) -> None:
     window = _batch_windows.pop(user_id, None)
     if not window:
         return
+    first_done = window.get("first_done")
+    if first_done is not None and not first_done.is_set():
+        try:
+            await asyncio.wait_for(first_done.wait(), timeout=15.0)
+        except asyncio.TimeoutError:
+            pass
     window["flushed"] = True
     if not window["held"]:
         return

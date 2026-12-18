@@ -117,8 +117,11 @@ class QueueEngine:
         rows = []
         async for doc in self._queue().find(query).sort("submitted_at", 1).limit(limit):
             rows.append(_public_row(doc))
-        async for doc in self._history().find(query).sort("submitted_at", 1).limit(limit):
-            rows.append(_public_row(doc))
+        history_rows = []
+        async for doc in self._history().find(query).sort("submitted_at", -1).limit(limit):
+            history_rows.append(_public_row(doc))
+        history_rows.reverse()
+        rows.extend(history_rows)
         return rows
 
     async def _counts(self):

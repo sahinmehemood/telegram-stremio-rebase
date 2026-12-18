@@ -198,6 +198,74 @@ assert "CHANNEL_LIST_KEYS" in settings_txt
 base_txt = (ROOT / "Backend/fastapi/templates/base.html").read_text(encoding="utf-8")
 assert "flex-wrap: wrap" in base_txt
 
+# 10) Staging-RC bugfix regressions: error/cancel jobs, route lock, _NOISE_TOKENS_RE, DiskTier gen, dead /set, sys import
+assert "set" not in [c.command for c in pyro_helper.commands]
+assert hasattr(api_routes, "sys")
+
+# 10a) extract_episode_info skips underscore-delimited 1080 / 2024
+assert ls.extract_episode_info("Show_1080_05.mkv") == (1, 5, "Ep 05")
+assert ls.extract_episode_info("Show_2024_05.mkv") == (1, 5, "Ep 05")
+
+# 10b) _advance_save_job error/cancel never sets state='ready', and _advance_job failed never sets 'ready'
+async def _check_save_warm_failures_and_live_route():
+    ev_log = []
+    local_download_hooks._SAVE_JOBS.clear()
+    it = local_download_hooks.DownloadItem(
+        key="1:1", chat_id=1, msg_id=1, size=100, name="ep1.mkv",
+        mime_type="video/x-matroska", file_unique_id="u1", use_userbot=True,
+        token="TOK", encoded="ENC", reply_chat_id=1, reply_msg_id=1, job_id="s:1:1",
+    )
+    local_download_hooks.register_save_job("s:1:1", 1, on_progress=lambda j: asyncio.sleep(0, result=ev_log.append(j["state"])))
+    await local_download_hooks._advance_save_job(it, error=True)
+    assert local_download_hooks._SAVE_JOBS["s:1:1"]["state"] == "failed"
+    assert ev_log[-1] == "failed"
+
+    prewarm_hooks._PREWARM_JOBS.clear()
+    pw_ev = []
+    wit = pw.WarmItem(chat_id=1, msg_id=2, size=100, est_mb=32.0, name="ep2.mkv", job_id="s:1:2")
+    prewarm_hooks.register_warm_job("s:1:2", 1, on_progress=lambda j: asyncio.sleep(0, result=pw_ev.append(j["state"])))
+    await prewarm_hooks._advance_job(wit, 0.0, failed=True)
+    assert prewarm_hooks._PREWARM_JOBS["s:1:2"]["state"] == "failed"
+    assert pw_ev[-1] == "failed"
+
+    # Live route memory beats stale msg snapshot
+    fake_msg = SimpleNamespace(chat=SimpleNamespace(id=50), id=99, reply_markup=None)
+    local_download_hooks._remember_msg_live(fake_msg, route="lan", warm_label="⚡ On")
+    assert local_download_hooks._live_msg_route(fake_msg) == "lan"
+    assert local_download_hooks._live_msg_states(fake_msg)[1] == "⚡ On"
+
+asyncio.run(_check_save_warm_failures_and_live_route())
+
+# 10c) DiskTier generation blocks stale put after clear, and has() verifies file existence
+with tempfile.TemporaryDirectory() as tmp2:
+    t = sb.DiskTier(tmp2, budget_bytes=10 * 1024 * 1024)
+    k1 = sb.cache_key(888, 1024, ("chunk", 0))
+    old_gen = t._gen
+    t.put(k1, b"X" * 1024, expected_gen=old_gen)
+    assert t.has(k1)
+    # Delete backing file on disk -> has() returns False
+    os.remove(t._path(t._name_for(k1)))
+    assert not t.has(k1)
+    # After clear(), stale expected_gen=old_gen put is ignored
+    t.clear()
+    t.put(k1, b"Y" * 1024, expected_gen=old_gen)
+    assert not t.has(k1)
+
+# 10d) template_routes.edit_media_page preserves 404 (does not convert to 500)
+async def _check_404():
+    orig_get_doc = db.get_document
+    db.get_document = lambda *a, **k: asyncio.sleep(0, result=None)
+    try:
+        try:
+            await template_routes.edit_media_page(SimpleNamespace(), 999, 1, "movie", True)
+            raise AssertionError("expected 404")
+        except HTTPException as exc:
+            assert exc.status_code == 404, exc.status_code
+    finally:
+        db.get_document = orig_get_doc
+
+asyncio.run(_check_404())
+
 print("ALL RELEASE BUGFIX CHECKS PASSED")
 '''
     proc = subprocess.run(

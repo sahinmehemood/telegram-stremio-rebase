@@ -415,12 +415,14 @@
                 const durationStr = s.duration_sec ? `${Number(s.duration_sec).toFixed(1)}s` : '—';
                 const titleStr = s.title || s.meta?.title || '—';
                 const status = s.status || 'unknown';
+                const cidx = Number(s.client_index ?? 0);
+                const clientLabel = cidx < 0 ? 'Userbot' : `Bot ${cidx + 1}`;
 
                 tableHtml += `
                     <tr>
                         <td><span class="stream-id muted font-mono text-xs" title="${escapeHtml(s.stream_id)}">${escapeHtml(s.stream_id)}</span></td>
                         <td><div class="title-cell font-semibold" title="${escapeHtml(titleStr)}">${escapeHtml(titleStr)}</div></td>
-                        <td class="text-center">Bot ${Number(s.client_index ?? 0) + 1} <span class="muted text-xs ml-1">(DC${escapeHtml(s.dc_id)})</span></td>
+                        <td class="text-center">${clientLabel} <span class="muted text-xs ml-1">(DC${escapeHtml(s.dc_id)})</span></td>
                         <td class="text-right font-semibold">${bytesStr}</td>
                         <td class="text-right font-semibold">${avg.toFixed(1)} <span class="muted">/ ${peak.toFixed(1)} MB/s</span></td>
                         <td class="text-center muted">${durationStr}</td>
@@ -436,7 +438,7 @@
                             <span class="${getStatusBadge(status)}">${escapeHtml(status)}</span>
                         </div>
                         <div class="flex flex-wrap gap-x-3 gap-y-1 muted text-xs mt-2">
-                            <span>Bot ${Number(s.client_index ?? 0) + 1} · DC${escapeHtml(s.dc_id)}</span>
+                            <span>${clientLabel} · DC${escapeHtml(s.dc_id)}</span>
                             <span class="font-semibold text-text">${bytesStr}</span>
                             <span>${avg.toFixed(1)}/${peak.toFixed(1)} MB/s</span>
                             <span>${durationStr}</span>

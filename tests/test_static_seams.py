@@ -100,7 +100,7 @@ def test_js_presets_match_engine_profiles():
 
 def test_bot_commands_and_dl_link_seams():
     pyro = read("Backend/helper/pyro.py")
-    for cmd in ('"start"', '"set"', '"dl"', '"dllist"', '"prewarm"', '"check"'):
+    for cmd in ('"start"', '"dl"', '"dllist"', '"prewarm"', '"check"'):
         assert f"BotCommand({cmd}" in pyro, cmd
     dl = read("Backend/pyrofork/plugins/dl_link.py")
     assert "dl_auto_link" in dl and "dl_command" in dl and "dl_list_command" in dl

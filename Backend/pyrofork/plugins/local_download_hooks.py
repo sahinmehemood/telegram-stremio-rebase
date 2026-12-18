@@ -68,6 +68,100 @@ _cancel_keys: set[str] = set()
 _SAVE_JOBS: Dict[str, Dict] = {}
 _MAX_SAVE_JOBS = 128
 _save_generation = 0
+_MSG_LIVE: Dict[tuple[int, int], Dict[str, Any]] = {}
+_MAX_MSG_LIVE = 256
+
+
+def _msg_live_key(msg: Optional[Message]) -> Optional[tuple[int, int]]:
+    if msg is None:
+        return None
+    chat = getattr(msg, "chat", None)
+    cid = getattr(chat, "id", None) if chat is not None else None
+    mid = getattr(msg, "id", None)
+    if cid is None or mid is None:
+        return None
+    return (int(cid), int(mid))
+
+
+def _remember_msg_live(msg: Optional[Message], **updates) -> None:
+    k = _msg_live_key(msg)
+    if k is None:
+        return
+    entry = _MSG_LIVE.setdefault(k, {})
+    for uk, uv in updates.items():
+        if uv is not None:
+            entry[uk] = uv
+    while len(_MSG_LIVE) > _MAX_MSG_LIVE:
+        _MSG_LIVE.pop(next(iter(_MSG_LIVE)), None)
+
+
+def _live_msg_route(msg: Optional[Message]) -> str:
+    k = _msg_live_key(msg)
+    live = _MSG_LIVE.get(k, {}).get("route", "") if k is not None else ""
+    return live or _current_msg_route(msg)
+
+
+def _live_msg_states(msg: Optional[Message]) -> tuple[bool, str, str]:
+    saved, warm_label, save_label = _current_msg_states(msg)
+    k = _msg_live_key(msg)
+    ov = _MSG_LIVE.get(k) if k is not None else None
+    if ov:
+        if "saved" in ov:
+            saved = bool(ov["saved"])
+        if "warm_label" in ov:
+            warm_label = str(ov["warm_label"] or "")
+        if "save_label" in ov:
+            save_label = str(ov["save_label"] or "")
+    return saved, warm_label, save_label
+
+
+def _is_not_modified_error(exc: Exception) -> bool:
+    return "MESSAGE_NOT_MODIFIED" in str(exc).upper()
+
+
+def _is_button_url_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return any(tok in msg for tok in ("BUTTON_URL_INVALID", "URL_INVALID", "REPLY_MARKUP_INVALID", "WEBMARKUP"))
+
+
+async def _edit_msg_saved_state(
+    msg: Optional[Message],
+    chat_id: int,
+    msg_id: int,
+    *,
+    pinned: bool,
+    active_route: str,
+    token: str,
+    encoded: str,
+    name: str,
+    size: int,
+) -> None:
+    if msg is None:
+        return
+    from Backend.pyrofork.plugins.dl_link import human_size
+    links = _links_for_route(token, encoded, name, route=active_route)
+    saved_text = (
+        f"<blockquote expandable>💾 <b>Saved to storage</b> · <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
+        f"{_format_links_html(links)}</blockquote>\n\n"
+        "<i>Streaming from disk · zero Telegram fetch</i>"
+    )
+    saved_mk = build_saved_dl_markup(
+        chat_id, msg_id, pinned=pinned, active_route=active_route,
+        token=token, encoded=encoded, name=name,
+    )
+    _remember_msg_live(msg, saved=True, save_label="✓Done", route=active_route or None)
+    try:
+        await msg.edit_text(
+            saved_text, parse_mode=enums.ParseMode.HTML,
+            disable_web_page_preview=True, reply_markup=saved_mk,
+        )
+    except Exception as exc:
+        if _is_not_modified_error(exc):
+            return
+        try:
+            await msg.edit_reply_markup(saved_mk)
+        except Exception:
+            pass
 
 
 def register_save_job(job_id: str, total: int, on_progress=None) -> Dict:
@@ -79,6 +173,7 @@ def register_save_job(job_id: str, total: int, on_progress=None) -> Dict:
         "gen": _save_generation,
         "total": max(1, int(total or 1)),
         "done": 0,
+        "errors": 0,
         "pct": 0,
         "written": 0,
         "total_size": 0,
@@ -109,6 +204,13 @@ def get_save_job_toast(job_id: str) -> Optional[str]:
         if job["total"] > 1:
             return f"💾 Saved {job['done']}/{job['total']} file(s) to storage"
         return "💾 Saved to phone storage"
+    if job.get("state") == "failed":
+        return "⚠️ Save failed — tap Save again to retry"
+    if job.get("state") == "cancelled":
+        return "🛑 Save cancelled — tap Save again to retry"
+    if job.get("state") == "partial":
+        ok_n = max(0, int(job["done"]) - int(job.get("errors", 0)))
+        return f"⚠️ Saved {ok_n}/{job['total']} ({job.get('errors', 0)} failed)"
     if job.get("state") == "saving":
         if job["total"] > 1:
             cur_part = f" · {job['active_name'][:24]} {job['pct']}% ({job['speed_mbs']:.1f} MB/s)" if job.get("active_name") else ""
@@ -129,6 +231,7 @@ async def _advance_save_job(
     speed_mbs: float = 0.0,
     done: bool = False,
     error: bool = False,
+    cancelled: bool = False,
 ) -> None:
     jid = getattr(item, "job_id", "") or ""
     if not jid:
@@ -140,15 +243,30 @@ async def _advance_save_job(
     job["written"] = int(written or 0)
     job["total_size"] = int(total_size or item.size or 0)
     job["speed_mbs"] = float(speed_mbs or 0.0)
-    job["pct"] = int(min(100, round(100.0 * written / total_size))) if total_size else (100 if done else 0)
-    if done or error:
+    if done and not error and not cancelled:
+        job["pct"] = 100
+    elif total_size and not error and not cancelled:
+        job["pct"] = int(min(100, round(100.0 * written / total_size)))
+    elif not error and not cancelled:
+        job["pct"] = 0
+    if done or error or cancelled:
         job["done"] = min(job["total"], job["done"] + 1)
+        if error or cancelled:
+            job["errors"] = job.get("errors", 0) + 1
         if job["done"] >= job["total"]:
-            job["state"] = "ready"
-            job["pct"] = 100
+            errs = int(job.get("errors", 0))
+            if errs == 0:
+                job["state"] = "ready"
+                job["pct"] = 100
+            elif cancelled and errs >= job["total"]:
+                job["state"] = "cancelled"
+            elif errs >= job["total"]:
+                job["state"] = "failed"
+            else:
+                job["state"] = "partial"
     now = time.time()
-    finished = job["state"] == "ready"
-    if not finished and not done and not error and (now - job["last_edit_ts"]) < 4.2:
+    finished = job["state"] in ("ready", "failed", "cancelled", "partial")
+    if not finished and not done and not error and not cancelled and (now - job["last_edit_ts"]) < 4.2:
         return
     job["last_edit_ts"] = now
     cb = job.get("on_progress")
@@ -468,7 +586,7 @@ async def _worker() -> None:
             await task
         except asyncio.CancelledError:
             await ls.delete_local_file(item.key)
-            await _advance_save_job(item, error=True)
+            await _advance_save_job(item, cancelled=True)
         except Exception as exc:
             LOGGER.warning(f"[LOCAL] download failed for {item.key}: {exc}")
             await ls.delete_local_file(item.key)
@@ -707,27 +825,12 @@ async def _run_download(item: DownloadItem) -> None:
     if getattr(item, "silent", False):
         if item.on_ready_edit is not None:
             orig_msg, rt_hint = item.on_ready_edit
-            live_rt = _current_msg_route(orig_msg) or rt_hint
-            links = _build_links_for_item(item.token, item.encoded, item.name, force_lan=(live_rt == "lan"))
-            saved_text = (
-                f"<blockquote expandable>💾 <b>Saved to storage</b> · <b>{escape(item.name)}</b> · <b>{human_size(written)}</b>\n\n"
-                f"{_format_links_html(links)}</blockquote>\n\n"
-                "<i>Streaming from disk · zero Telegram fetch</i>"
+            live_rt = _live_msg_route(orig_msg) or rt_hint
+            await _edit_msg_saved_state(
+                orig_msg, item.chat_id, item.msg_id,
+                pinned=False, active_route=live_rt,
+                token=item.token, encoded=item.encoded, name=item.name, size=written,
             )
-            saved_mk = build_saved_dl_markup(
-                item.chat_id, item.msg_id, pinned=False, active_route=live_rt,
-                token=item.token, encoded=item.encoded, name=item.name,
-            )
-            try:
-                await orig_msg.edit_text(
-                    saved_text, parse_mode=enums.ParseMode.HTML,
-                    disable_web_page_preview=True, reply_markup=saved_mk,
-                )
-            except Exception:
-                try:
-                    await orig_msg.edit_reply_markup(saved_mk)
-                except Exception:
-                    pass
         return
 
     links = _build_links_for_item(item.token, item.encoded, item.name)
@@ -789,10 +892,31 @@ async def _run_download(item: DownloadItem) -> None:
             pass
 
 
+def _mark_jobs_cancelled(job_ids: set[str]) -> None:
+    if not job_ids:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    for jid in job_ids:
+        job = _SAVE_JOBS.get(jid)
+        if not job or job.get("gen") != _save_generation or job.get("state") != "saving":
+            continue
+        job["state"] = "cancelled"
+        cb = job.get("on_progress")
+        if cb is not None and loop is not None:
+            try:
+                loop.create_task(cb(dict(job)))
+            except Exception:
+                pass
+
+
 def cancel_local_downloads(key: Optional[str] = None) -> int:
     """Cancel a specific download by key, or all active/queued downloads when key is None."""
     if key is None:
         dropped = len(_queue)
+        cancelled_jids = {getattr(it, "job_id", "") for it in _queue if getattr(it, "job_id", "")}
         _queue.clear()
         _queued_keys.clear()
         if _current is not None:
@@ -800,8 +924,11 @@ def cancel_local_downloads(key: Optional[str] = None) -> int:
             dropped += 1
         if _active_task is not None and not _active_task.done():
             _active_task.cancel()
+        else:
+            _mark_jobs_cancelled(cancelled_jids)
         return dropped
     count = 0
+    cancelled_jids: set[str] = set()
     if _current and _current.get("key") == key:
         _cancel_keys.add(key)
         if _active_task is not None and not _active_task.done():
@@ -812,10 +939,13 @@ def cancel_local_downloads(key: Optional[str] = None) -> int:
         it = _queue.popleft()
         if it.key == key:
             _queued_keys.discard(key)
+            if getattr(it, "job_id", ""):
+                cancelled_jids.add(it.job_id)
             count += 1
         else:
             kept.append(it)
     _queue.extend(kept)
+    _mark_jobs_cancelled(cancelled_jids)
     return count
 
 
@@ -824,6 +954,9 @@ async def clear_local_downloads(*, include_pinned: bool = False) -> dict:
     global _save_generation
     _save_generation += 1
     _SAVE_JOBS.clear()
+    for entry in _MSG_LIVE.values():
+        entry.pop("saved", None)
+        entry.pop("save_label", None)
     cancelled = cancel_local_downloads(None)
     if _active_task is not None and not _active_task.done():
         try:
@@ -1338,9 +1471,25 @@ async def _resolve_callback_media(cq: CallbackQuery, chat_id: int, msg_id: int) 
         m = dl_link.media_of(orig)
         if m is not None:
             name, size = m
-        uid = dl_link.media_unique_id(orig)
-        m_obj = getattr(orig, "document", None) or getattr(orig, "video", None)
-        mime = getattr(m_obj, "mime_type", None) or mime
+            uid = dl_link.media_unique_id(orig)
+            m_obj = getattr(orig, "document", None) or getattr(orig, "video", None)
+            mime = getattr(m_obj, "mime_type", None) or mime
+    if (not name or not uid) and int(chat_id or 0) and int(msg_id or 0):
+        # Recover exact file metadata when orig was a text command like /dl rather than the media itself
+        src_client = getattr(botmod, "Userbot", None) if not str(chat_id).startswith("-100") else (getattr(cq, "_client", None) or getattr(botmod, "StreamBot", None))
+        if src_client is not None and hasattr(src_client, "get_messages"):
+            try:
+                src_msg = await src_client.get_messages(int(chat_id), int(msg_id))
+                if src_msg is not None:
+                    sm = dl_link.media_of(src_msg)
+                    if sm is not None:
+                        name = name or sm[0]
+                        size = size or sm[1]
+                    uid = uid or dl_link.media_unique_id(src_msg)
+                    m_obj = getattr(src_msg, "document", None) or getattr(src_msg, "video", None)
+                    mime = getattr(m_obj, "mime_type", None) or mime
+            except Exception:
+                pass
     if not name or not uid:
         doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
         if doc:
@@ -1348,7 +1497,7 @@ async def _resolve_callback_media(cq: CallbackQuery, chat_id: int, msg_id: int) 
             size = size or int(doc.get("size") or 0)
             mime = doc.get("mime_type") or mime
             uid = uid or doc.get("file_unique_id")
-    if not name or not uid:
+    if (not name or not uid) and str(chat_id).startswith("-100"):
         coll = dl_link._dedupe_coll()
         if coll is not None:
             try:
@@ -1397,8 +1546,9 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             chat_id, msg_id = int(parts[2]), int(parts[3])
             job_id = f"s:{chat_id}:{msg_id}"
             existing_toast = get_save_job_toast(job_id)
-            cur_rt = _current_msg_route(msg)
-            _cur_s, cur_warm_label, _cur_sv_lbl = _current_msg_states(msg)
+            cur_job = _SAVE_JOBS.get(job_id)
+            cur_rt = _live_msg_route(msg)
+            _cur_s, cur_warm_label, _cur_sv_lbl = _live_msg_states(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled in Settings", show_alert=True)
@@ -1411,29 +1561,35 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 chat_id=chat_id, msg_id=msg_id, unique_id=uniq, name=name, size=size,
             )
             if existing is not None:
-                if msg is not None:
-                    try:
-                        await msg.edit_reply_markup(build_saved_dl_markup(
-                            int(existing.get("chat_id") or chat_id),
-                            int(existing.get("msg_id") or msg_id),
-                            pinned=bool(existing.get("pinned")),
-                            active_route=cur_rt, token=token, encoded=encoded, name=name,
-                        ))
-                    except Exception:
-                        pass
+                await _edit_msg_saved_state(
+                    msg,
+                    int(existing.get("chat_id") or chat_id),
+                    int(existing.get("msg_id") or msg_id),
+                    pinned=bool(existing.get("pinned")),
+                    active_route=cur_rt, token=token, encoded=encoded, name=name,
+                    size=int(existing.get("size") or size or 0),
+                )
                 await cq.answer("💾 Already saved on storage")
                 return
             key = ls.make_key(chat_id, msg_id)
-            if key in _queued_keys or (_current and _current.get("key") == key):
+            if (cur_job and cur_job.get("gen") == _save_generation and cur_job.get("state") == "saving") or key in _queued_keys or (_current and _current.get("key") == key):
                 await cq.answer(existing_toast or "⏳ Already queued / downloading")
                 return
 
             async def _on_single_save(job: dict) -> None:
-                if msg is None or job.get("state") == "ready":
+                if msg is None:
                     return
-                _s, live_w, _sv = _current_msg_states(msg)
-                live_rt = _current_msg_route(msg)
-                lbl = f"↓ {job.get('pct', 0)}%"
+                st = job.get("state")
+                if st == "ready":
+                    return
+                _s, live_w, _sv = _live_msg_states(msg)
+                live_rt = _live_msg_route(msg)
+                if st in ("failed", "cancelled"):
+                    lbl = "↓Save"
+                    _remember_msg_live(msg, saved=False, save_label=lbl)
+                else:
+                    lbl = f"↓ {job.get('pct', 0)}%"
+                    _remember_msg_live(msg, save_label=lbl)
                 try:
                     await msg.edit_reply_markup(build_single_dl_markup(
                         chat_id, msg_id, save_label=lbl, warm_label=(live_w or cur_warm_label),
@@ -1442,6 +1598,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 except Exception:
                     pass
 
+            _remember_msg_live(msg, save_label="↓ 0%", saved=False, route=cur_rt or None)
             register_save_job(job_id, 1, on_progress=_on_single_save)
             use_userbot = not str(chat_id).startswith("-100")
             _queued_keys.add(key)
@@ -1472,12 +1629,13 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             chat_id, msg_id = int(parts[2]), int(parts[3])
             job_id = f"s:{chat_id}:{msg_id}"
             get_toast = getattr(prewarm_hooks, "get_warm_job_toast", None)
+            is_warm_active_fn = getattr(prewarm_hooks, "is_warm_job_active", None)
             existing_toast = get_toast(job_id) if get_toast is not None else None
-            if existing_toast:
+            if existing_toast and (is_warm_active_fn is None or is_warm_active_fn(job_id)):
                 await cq.answer(existing_toast)
                 return
-            cur_rt = _current_msg_route(msg)
-            cur_saved, _w, cur_save_lbl = _current_msg_states(msg)
+            cur_rt = _live_msg_route(msg)
+            cur_saved, _w, cur_save_lbl = _live_msg_states(msg)
             name, size, _m, uniq, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
             use_userbot = not str(chat_id).startswith("-100")
 
@@ -1485,21 +1643,20 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 chat_id=chat_id, msg_id=msg_id, unique_id=uniq, name=name, size=size,
             )
             if existing_disk is not None:
-                if msg is not None:
-                    try:
-                        await msg.edit_reply_markup(build_saved_dl_markup(
-                            int(existing_disk.get("chat_id") or chat_id),
-                            int(existing_disk.get("msg_id") or msg_id),
-                            pinned=bool(existing_disk.get("pinned")),
-                            active_route=cur_rt, token=token, encoded=encoded, name=name,
-                        ))
-                    except Exception:
-                        pass
+                await _edit_msg_saved_state(
+                    msg,
+                    int(existing_disk.get("chat_id") or chat_id),
+                    int(existing_disk.get("msg_id") or msg_id),
+                    pinned=bool(existing_disk.get("pinned")),
+                    active_route=cur_rt, token=token, encoded=encoded, name=name,
+                    size=int(existing_disk.get("size") or size or 0),
+                )
                 await cq.answer("💾 Already saved on storage — no Pre-Warm needed")
                 return
 
             is_warmed_fn = getattr(prewarm_hooks, "is_already_warmed", None)
             if is_warmed_fn is not None and await is_warmed_fn(chat_id, msg_id, size, use_userbot=use_userbot):
+                _remember_msg_live(msg, warm_label="⚡ On", route=cur_rt or None)
                 if msg is not None:
                     try:
                         await msg.edit_reply_markup(build_single_dl_markup(
@@ -1515,9 +1672,11 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             async def _on_single_warm(job: dict) -> None:
                 if msg is None:
                     return
-                live_s, _live_w, live_sv = _current_msg_states(msg)
-                live_rt = _current_msg_route(msg)
-                lbl = "⚡ On" if job.get("state") == "ready" else ("⚡Pre" if job.get("state") == "stopped" else "⚡ …")
+                live_s, _live_w, live_sv = _live_msg_states(msg)
+                live_rt = _live_msg_route(msg)
+                st = job.get("state")
+                lbl = "⚡ On" if st == "ready" else ("⚡Pre" if st in ("stopped", "failed", "cancelled") else "⚡ …")
+                _remember_msg_live(msg, warm_label=lbl)
                 try:
                     await msg.edit_reply_markup(build_single_dl_markup(
                         chat_id, msg_id, saved=(live_s or cur_saved), save_label=(live_sv or cur_save_lbl),
@@ -1526,6 +1685,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 except Exception:
                     pass
 
+            _remember_msg_live(msg, warm_label="⚡ …", route=cur_rt or None)
             reg_fn = getattr(prewarm_hooks, "register_warm_job", None)
             if reg_fn is not None:
                 reg_fn(job_id, 1, on_progress=_on_single_warm)
@@ -1548,19 +1708,22 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                     ))
                 except Exception:
                     pass
+            elif not ok:
+                _remember_msg_live(msg, warm_label="⚡Pre")
             await cq.answer(note, show_alert=not ok)
             return
 
         if op == "rt" and len(parts) >= 5 and msg is not None:
             chat_id, msg_id, target_rt = int(parts[2]), int(parts[3]), parts[4]
-            _cur_s, cur_warm_label, cur_save_lbl = _current_msg_states(msg)
+            _remember_msg_live(msg, route=target_rt)
+            cur_s, cur_warm_label, cur_save_lbl = _live_msg_states(msg)
             name, size, _m, uniq, encoded = await _resolve_callback_media(cq, chat_id, msg_id)
             links = _links_for_route(token, encoded, name, route=target_rt)
             cur_text = getattr(msg, "text", "") or ""
-            is_saved_msg = "Saved to storage" in cur_text or "Already saved locally" in cur_text
-            if is_saved_msg:
-                doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
-                is_pinned = bool(doc and doc.get("pinned"))
+            doc = await ls.get_doc(ls.make_key(chat_id, msg_id))
+            is_saved_msg = bool(cur_s or "Saved to storage" in cur_text or "Already saved locally" in cur_text)
+            if is_saved_msg and doc is not None and doc.get("status") == "ready":
+                is_pinned = bool(doc.get("pinned"))
                 new_text = (
                     f"<blockquote expandable>💾 <b>Saved to storage</b> · <b>{escape(name)}</b> · <b>{dl_link.human_size(size)}</b>\n\n"
                     f"{_format_links_html(links)}</blockquote>\n\n"
@@ -1584,11 +1747,12 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 )
             try:
                 await msg.edit_text(new_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True, reply_markup=markup)
-            except Exception:
-                try:
-                    await msg.edit_text(new_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True, reply_markup=_strip_url_buttons(markup))
-                except Exception:
-                    pass
+            except Exception as exc:
+                if not _is_not_modified_error(exc) and _is_button_url_error(exc):
+                    try:
+                        await msg.edit_text(new_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True, reply_markup=_strip_url_buttons(markup))
+                    except Exception:
+                        pass
             await cq.answer(f"Route: {target_rt.upper()}")
             return
 
@@ -1617,11 +1781,12 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             batch_id = parts[2]
             job_id = f"b:{batch_id}"
             existing_toast = get_save_job_toast(job_id)
-            if existing_toast:
+            cur_job = _SAVE_JOBS.get(job_id)
+            if existing_toast and cur_job and cur_job.get("gen") == _save_generation and cur_job.get("state") == "saving":
                 await cq.answer(existing_toast)
                 return
-            cur_rt = _current_msg_route(msg)
-            _cur_saved, cur_warm_label, _cur_sv_lbl = _current_msg_states(msg)
+            cur_rt = _live_msg_route(msg)
+            _cur_saved, cur_warm_label, _cur_sv_lbl = _live_msg_states(msg)
             policy = _policy()
             if not policy.enabled:
                 await cq.answer("Local Downloads disabled", show_alert=True)
@@ -1634,10 +1799,18 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             async def _on_batch_save(job: dict) -> None:
                 if msg is None:
                     return
-                _s, live_w, _sv = _current_msg_states(msg)
-                live_rt = _current_msg_route(msg)
-                is_done = job.get("state") == "ready"
-                lbl = "✓Done" if is_done else f"↓ {job['done']}/{job['total']}"
+                _s, live_w, _sv = _live_msg_states(msg)
+                live_rt = _live_msg_route(msg)
+                st = job.get("state")
+                is_done = st == "ready"
+                if is_done:
+                    lbl = "✓Done"
+                elif st in ("failed", "cancelled", "partial"):
+                    ok_n = max(0, int(job.get("done", 0)) - int(job.get("errors", 0)))
+                    lbl = "↓Save" if ok_n == 0 else f"⚠ {ok_n}/{job['total']}"
+                else:
+                    lbl = f"↓ {job['done']}/{job['total']}"
+                _remember_msg_live(msg, saved=is_done, save_label=lbl)
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
                         batch_id, saved=is_done, save_label=lbl, warm_label=(live_w or cur_warm_label),
@@ -1650,6 +1823,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             register_save_job(job_id, len(valid_entries), on_progress=_on_batch_save)
             queued_n = 0
             already_n = 0
+            skipped_size_n = 0
             for ent in valid_entries:
                 cid = int(ent.get("chat_id") or 0)
                 mid = int(ent.get("msg_id") or 0)
@@ -1664,6 +1838,7 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                 if k in _queued_keys or (_current and _current.get("key") == k):
                     continue
                 if esz and esz > policy.max_bytes:
+                    skipped_size_n += 1
                     continue
                 _queued_keys.add(k)
                 _queue.append(DownloadItem(
@@ -1682,28 +1857,36 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             finalize_save_job_total(job_id, queued_n)
             if queued_n:
                 _ensure_worker()
+            all_done = bool(valid_entries) and queued_n == 0 and already_n == len(valid_entries)
+            lbl = "✓Done" if all_done else (f"↓ 0/{queued_n}" if queued_n > 1 else ("↓ 0%" if queued_n == 1 else "↓Save"))
+            _remember_msg_live(msg, saved=all_done, save_label=lbl, route=cur_rt or None)
             if msg is not None:
-                all_done = bool(valid_entries) and queued_n == 0 and already_n == len(valid_entries)
-                lbl = "✓Done" if all_done else (f"↓ 0/{queued_n}" if queued_n > 1 else ("↓ 0%" if queued_n == 1 else "↓Save"))
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
                         batch_id, saved=all_done, save_label=lbl, warm_label=cur_warm_label, active_route=cur_rt, token=token,
                     ))
                 except Exception:
                     pass
-            await cq.answer(f"💾 Saving {queued_n} file(s)…" if queued_n else "💾 All files already saved/queued")
+            if queued_n:
+                sb_toast = f"💾 Saving {queued_n} file(s)…"
+            elif skipped_size_n and already_n + skipped_size_n == len(valid_entries):
+                sb_toast = f"⚠️ {skipped_size_n} file(s) exceed {policy.max_gb} GB limit"
+            else:
+                sb_toast = "💾 All files already saved/queued"
+            await cq.answer(sb_toast, show_alert=bool(skipped_size_n and not queued_n))
             return
 
         if op == "wb" and len(parts) >= 3:
             batch_id = parts[2]
             job_id = f"b:{batch_id}"
             get_toast = getattr(prewarm_hooks, "get_warm_job_toast", None)
+            is_warm_active_fn = getattr(prewarm_hooks, "is_warm_job_active", None)
             existing_toast = get_toast(job_id) if get_toast is not None else None
-            if existing_toast:
+            if existing_toast and (is_warm_active_fn is None or is_warm_active_fn(job_id)):
                 await cq.answer(existing_toast)
                 return
-            cur_rt = _current_msg_route(msg)
-            cur_saved, _cur_w, cur_save_lbl = _current_msg_states(msg)
+            cur_rt = _live_msg_route(msg)
+            cur_saved, _cur_w, cur_save_lbl = _live_msg_states(msg)
             doc = await ls.get_playlist(batch_id)
             if not doc or not doc.get("entries"):
                 await cq.answer("Batch expired", show_alert=True)
@@ -1712,10 +1895,11 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             async def _on_batch_warm(job: dict) -> None:
                 if msg is None:
                     return
-                live_s, _live_w, live_sv = _current_msg_states(msg)
-                live_rt = _current_msg_route(msg)
+                live_s, _live_w, live_sv = _live_msg_states(msg)
+                live_rt = _live_msg_route(msg)
                 st = job.get("state")
-                lbl = "⚡ On" if st == "ready" else ("⚡Pre" if st == "stopped" else f"⚡ {job['done']}/{job['total']}")
+                lbl = "⚡ On" if st == "ready" else ("⚡Pre" if st in ("stopped", "failed", "cancelled") else f"⚡ {job['done']}/{job['total']}")
+                _remember_msg_live(msg, warm_label=lbl)
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
                         batch_id, saved=(live_s or cur_saved), save_label=(live_sv or cur_save_lbl),
@@ -1767,9 +1951,15 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
             fin_fn = getattr(prewarm_hooks, "finalize_warm_job_total", None)
             if fin_fn is not None:
                 fin_fn(job_id, queued_n)
+            all_saved = bool(valid_entries) and saved_skip == len(valid_entries)
+            all_ready = bool(valid_entries) and not queued_n and (saved_skip + cached_skip == len(valid_entries))
+            lbl = (
+                f"⚡ 0/{queued_n}"
+                if queued_n > 1
+                else ("⚡ …" if queued_n == 1 else ("⚡ On" if all_ready else "⚡Pre"))
+            )
+            _remember_msg_live(msg, warm_label=lbl, route=cur_rt or None)
             if valid_entries and msg is not None:
-                all_saved = saved_skip == len(valid_entries)
-                lbl = f"⚡ 0/{queued_n}" if queued_n > 1 else ("⚡ …" if queued_n == 1 else "⚡ On")
                 try:
                     await msg.edit_reply_markup(build_batch_dl_markup(
                         batch_id, saved=(cur_saved or all_saved),
@@ -1791,7 +1981,8 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
 
         if op == "rb" and len(parts) >= 4 and msg is not None:
             batch_id, target_rt = parts[2], parts[3]
-            cur_saved, cur_warm_label, cur_save_lbl = _current_msg_states(msg)
+            _remember_msg_live(msg, route=target_rt)
+            cur_saved, cur_warm_label, cur_save_lbl = _live_msg_states(msg)
             doc = await ls.get_playlist(batch_id)
             if not doc or not doc.get("entries"):
                 await cq.answer("Batch expired", show_alert=True)
@@ -1819,12 +2010,15 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                             chunk_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
                             reply_markup=chunk_mk,
                         )
-                    except Exception:
-                        if chunk_mk is not None:
-                            await msg.edit_text(
-                                chunk_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
-                                reply_markup=_strip_url_buttons(chunk_mk),
-                            )
+                    except Exception as exc1:
+                        if not _is_not_modified_error(exc1):
+                            if chunk_mk is not None and _is_button_url_error(exc1):
+                                await msg.edit_text(
+                                    chunk_text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                                    reply_markup=_strip_url_buttons(chunk_mk),
+                                )
+                            else:
+                                LOGGER.warning(f"[DLACT] edit trigger chunk {target_mid} failed: {exc1}")
                     return int(target_mid or 0)
                 try:
                     await client.edit_message_text(
@@ -1833,14 +2027,15 @@ async def dlact_callback(client: Client, cq: CallbackQuery):
                         reply_markup=chunk_mk,
                     )
                 except Exception as exc1:
-                    if chunk_mk is not None:
-                        await client.edit_message_text(
-                            chat_id=target_chat, message_id=int(target_mid), text=chunk_text,
-                            parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
-                            reply_markup=_strip_url_buttons(chunk_mk),
-                        )
-                    elif "MESSAGE_NOT_MODIFIED" not in str(exc1):
-                        LOGGER.warning(f"[DLACT] edit chunk {target_mid} failed: {exc1}")
+                    if not _is_not_modified_error(exc1):
+                        if chunk_mk is not None and _is_button_url_error(exc1):
+                            await client.edit_message_text(
+                                chat_id=target_chat, message_id=int(target_mid), text=chunk_text,
+                                parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+                                reply_markup=_strip_url_buttons(chunk_mk),
+                            )
+                        else:
+                            LOGGER.warning(f"[DLACT] edit chunk {target_mid} failed: {exc1}")
                 return int(target_mid)
 
             if not stored_ids:

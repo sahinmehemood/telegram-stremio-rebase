@@ -324,7 +324,6 @@ async def restart_notification():
 #----- Bot commands (stats, log and restart moved to the web app)
 commands = [
     BotCommand("start", "🚀 Start bot"),
-    BotCommand("set", "🎬 Add IMDb metadata"),
     BotCommand("dl", "🔗 Direct stream link"),
     BotCommand("dllist", "🗂 Pooled DL files"),
     BotCommand("prewarm", "🔥 Warm file chunks"),

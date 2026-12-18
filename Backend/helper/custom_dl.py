@@ -217,7 +217,7 @@ class ByteStreamer:
             tries = 0
             flood_tries = 0
             while tries < 3 and flood_tries < 5 and not stop_event.is_set():
-                c_idx, c_session, c_loc_box, c_refresh = session_pool[(seq_idx + tries) % len(session_pool)]
+                c_idx, c_session, c_loc_box, c_refresh = session_pool[(seq_idx + tries + flood_tries) % len(session_pool)]
                 try:
                     r = await asyncio.wait_for(
                         c_session.send(
@@ -269,6 +269,7 @@ class ByteStreamer:
                 results_buffer = {}
                 next_to_put = 0
                 max_parallel = max(1, parallelism)
+                max_ahead = max(max_parallel * 4, int(prefetch_count or 16), 16)
 
                 initial = min(part_count, max_parallel)
                 for i in range(initial):
@@ -281,6 +282,24 @@ class ByteStreamer:
                 while next_to_put < part_count:
                     if stop_event.is_set():
                         break
+
+                    while (
+                        next_to_schedule < part_count
+                        and len(scheduled_tasks) < max_parallel
+                        and (next_to_schedule - next_to_put) < max_ahead
+                    ):
+                        seq = next_to_schedule
+                        off = offset + seq * chunk_size
+                        task = asyncio.create_task(fetch_chunk_with_retries(seq, off))
+                        scheduled_tasks[seq] = task
+                        next_to_schedule += 1
+
+                    if not scheduled_tasks and next_to_put in results_buffer:
+                        while next_to_put in results_buffer:
+                            chunk_bytes = results_buffer.pop(next_to_put)
+                            await q.put((offset + next_to_put * chunk_size, chunk_bytes))
+                            next_to_put += 1
+                        continue
 
                     if not scheduled_tasks:
                         seq = next_to_schedule
@@ -310,13 +329,6 @@ class ByteStreamer:
                                 return
 
                             results_buffer[seq_idx] = chunk_bytes
-
-                            if next_to_schedule < part_count:
-                                seq = next_to_schedule
-                                off = offset + seq * chunk_size
-                                task = asyncio.create_task(fetch_chunk_with_retries(seq, off))
-                                scheduled_tasks[seq] = task
-                                next_to_schedule += 1
 
                         except asyncio.CancelledError:
                             raise

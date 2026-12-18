@@ -363,6 +363,7 @@ class DiskTier:
         self._writes = 0
         self._dirty = False
         self._last_save = 0.0
+        self._gen = 0
         self._lock = threading.RLock()
 
     @staticmethod
@@ -430,7 +431,13 @@ class DiskTier:
             if self._budget <= 0:
                 return False
             self._ensure_loaded()
-            return self._name_for(key) in self._index
+            name = self._name_for(key)
+            if name not in self._index:
+                return False
+            if not os.path.isfile(self._path(name)):
+                self._drop(name)
+                return False
+            return True
 
     def get(self, key: CacheKey) -> Optional[bytes]:
         with self._lock:
@@ -455,10 +462,12 @@ class DiskTier:
             self._hits += 1
             return data
 
-    def put(self, key: CacheKey, data: bytes) -> None:
+    def put(self, key: CacheKey, data: bytes, expected_gen: Optional[int] = None) -> None:
         if not data:
             return
         with self._lock:
+            if expected_gen is not None and self._gen != expected_gen:
+                return
             if self._budget <= 0 or len(data) > self._budget:
                 return
             self._ensure_loaded()
@@ -468,6 +477,12 @@ class DiskTier:
                 tmp = self._path(name + ".tmp")
                 with open(tmp, "wb") as fh:
                     fh.write(data)
+                if expected_gen is not None and self._gen != expected_gen:
+                    try:
+                        os.remove(tmp)
+                    except Exception:
+                        pass
+                    return
                 os.replace(tmp, self._path(name))
             except Exception:
                 return
@@ -485,7 +500,8 @@ class DiskTier:
         return await asyncio.to_thread(self.get, key)
 
     async def aput(self, key: CacheKey, data: bytes) -> None:
-        await asyncio.to_thread(self.put, key, data)
+        expected_gen = self._gen
+        await asyncio.to_thread(self.put, key, data, expected_gen)
 
     def resize(self, budget_bytes: int) -> None:
         with self._lock:
@@ -496,6 +512,7 @@ class DiskTier:
 
     def clear(self) -> None:
         with self._lock:
+            self._gen += 1
             self._ensure_loaded()
             for name in list(self._index):
                 self._drop(name)
@@ -580,13 +597,16 @@ class ChunkCache:
 
     async def aget(self, key: CacheKey) -> Optional[bytes]:
         """Non-blocking cache lookup: memory first, then disk via thread."""
+        gen = self._gen
         data = self._entries.get(key)
         if data is not None:
             self._entries.move_to_end(key)
             self._hits += 1
             return data
-        if self._disk is not None:
+        if self._disk is not None and self._budget > 0:
             data = await self._disk.aget(key)
+            if self._gen != gen or self._budget <= 0:
+                return None
             if data is not None:
                 self._hits += 1
                 await self._ainsert(key, data, spill=False)

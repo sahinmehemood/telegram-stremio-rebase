@@ -290,7 +290,7 @@ class _ChunkFetcher:
                         await asyncio.sleep(_backoff_s(tries))
             finally:
                 self.in_flight[pos] -= 1
-            if flood_wait:
+            if flood_wait and flood_tries < flood_limit and tries < MAX_CHUNK_TRIES:
                 wait_s = self._sleep_for_cooldown(flood_wait)
                 if wait_s > 0:
                     await asyncio.sleep(wait_s)

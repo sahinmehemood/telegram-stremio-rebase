@@ -139,6 +139,7 @@ def register_warm_job(job_id: str, total: int, on_progress=None) -> dict:
         "gen": _clear_generation,
         "total": max(1, int(total or 1)),
         "done": 0,
+        "failed": 0,
         "fetched_mb": 0.0,
         "state": "warming",
         "last_edit_ts": 0.0,
@@ -146,6 +147,11 @@ def register_warm_job(job_id: str, total: int, on_progress=None) -> dict:
     }
     _PREWARM_JOBS[job_id] = job
     return job
+
+
+def is_warm_job_active(job_id: str) -> bool:
+    job = _PREWARM_JOBS.get(job_id)
+    return bool(job and job.get("gen") == _clear_generation and job.get("state") in ("warming", "ready"))
 
 
 def finalize_warm_job_total(job_id: str, queued_total: int) -> None:
@@ -168,6 +174,10 @@ def get_warm_job_toast(job_id: str) -> str | None:
         return f"⏳ Warming {done}/{total} ({mb:.0f} MiB)…" if total > 1 else "⏳ Warming in background…"
     if job.get("state") == "ready":
         return f"🔥 Ready · {done}/{total} warmed ({mb:.0f} MiB)" if total > 1 else f"🔥 Pre-Warm ready ({mb:.1f} MiB)"
+    if job.get("state") == "failed":
+        return "⚠️ Pre-Warm failed — tap Pre again to retry"
+    if job.get("state") == "stopped":
+        return "⏸ Pre-Warm stopped — tap Pre again to resume"
     return None
 
 
@@ -192,7 +202,8 @@ async def is_already_warmed(
         else:
             if not multi_clients:
                 return False
-            streamer = _get_streamer(multi_clients[select_best_client(0)], select_best_client(0))
+            best_idx = select_best_client(0)
+            streamer = _get_streamer(multi_clients[best_idx], best_idx)
         if streamer is None:
             return False
         fid = None
@@ -230,13 +241,17 @@ async def _advance_job(item: pw.WarmItem, fetched_mb: float, *, aborted: bool = 
         return
     if aborted:
         job["state"] = "stopped"
+    elif failed:
+        job["failed"] = job.get("failed", 0) + 1
+        if job["done"] + job["failed"] >= job["total"]:
+            job["state"] = "ready" if job["done"] > 0 else "failed"
     else:
         job["done"] = min(job["total"], job["done"] + 1)
         job["fetched_mb"] += max(0.0, float(fetched_mb or 0.0))
-        if job["done"] >= job["total"]:
-            job["state"] = "ready"
+        if job["done"] + job.get("failed", 0) >= job["total"]:
+            job["state"] = "ready" if job["done"] > 0 else "failed"
     now = time.time()
-    finished = job["state"] in ("ready", "stopped")
+    finished = job["state"] in ("ready", "stopped", "failed")
     if not finished and (now - job["last_edit_ts"]) < 3.0:
         return
     job["last_edit_ts"] = now
@@ -300,13 +315,13 @@ async def _fetch_into_cache(item: pw.WarmItem, policy: pw.PrewarmPolicy) -> tupl
     if item.use_userbot:
         streamer = _get_userbot_streamer()
         if streamer is None:
-            return 0.0, False
+            return 0.0, True
         index = USERBOT_CLIENT_INDEX
         extras = []
         parallelism, prefetch = 1, 1
     else:
         if not multi_clients:
-            return 0.0, False
+            return 0.0, True
         index = select_best_client(0)
         streamer = _get_streamer(multi_clients[index], index)
         parallelism, prefetch = get_parallel_prefetch(len(multi_clients))
@@ -396,6 +411,15 @@ async def prewarm_command(client: Client, message: Message):
         _cancel_current = True
         active_key = _current_item.key if _current_item is not None else None
         dropped = _planner.cancel_all(active_key=active_key)
+        for job in list(_PREWARM_JOBS.values()):
+            if job.get("gen") == _clear_generation and job.get("state") == "warming":
+                job["state"] = "stopped"
+                cb = job.get("on_progress")
+                if cb is not None:
+                    try:
+                        await cb(dict(job))
+                    except Exception:
+                        pass
         await message.reply_text(
             f"🛑 Pre-Warm cancelled ({dropped} queued item{'s' if dropped != 1 else ''} cleared).",
             quote=True,

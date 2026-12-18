@@ -313,9 +313,9 @@
             <div>
                 <h3 class="section-title text-xl sm:text-2xl">Rescan Metadata</h3>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="pill">IMDb / TMDb re-match</span>
-                <button type="button" class="btn-ui btn-ghost" onclick="tagMediaFiles()" title="Add the IMDB link to every file's caption"><i class="fa-solid fa-tag"></i> Tag files</button>
+                <button type="button" class="btn-ui btn-ghost w-auto shrink-0" onclick="tagMediaFiles()" title="Add the IMDB link to every file's caption"><i class="fa-solid fa-tag"></i> Tag files</button>
             </div>
         </div>
 
@@ -971,30 +971,6 @@
         }
     }
 
-    function toggleSeason(seasonIndex) {
-        const content = document.getElementById(`season-content-${seasonIndex}`);
-        const arrow = document.getElementById(`season-arrow-${seasonIndex}`);
-        if (!content || !arrow) return;
-
-        const collapsed = content.classList.contains('season-collapsed');
-        if (collapsed) {
-            content.classList.remove('season-collapsed');
-            arrow.style.transform = 'rotate(0deg)';
-            requestAnimationFrame(() => {
-                content.style.maxHeight = content.scrollHeight + 'px';
-                content.style.opacity = '1';
-            });
-        } else {
-            content.style.maxHeight = content.scrollHeight + 'px';
-            requestAnimationFrame(() => {
-                content.classList.add('season-collapsed');
-                content.style.maxHeight = '0px';
-                content.style.opacity = '0';
-                arrow.style.transform = 'rotate(-90deg)';
-            });
-        }
-    }
-
     async function updateMedia(event) {
         event.preventDefault();
 
@@ -1028,13 +1004,6 @@
         } catch (error) {
             console.error('Error updating media:', error);
             showErrorMessage('Error updating media. Please try again.');
-        }
-    }
-
-    function _refreshSeasonHeight(node) {
-        const content = node.closest('.season-content') || (node.querySelector ? node.querySelector('.season-content') : null);
-        if (content && !content.classList.contains('season-collapsed')) {
-            requestAnimationFrame(() => { content.style.maxHeight = content.scrollHeight + 'px'; });
         }
     }
 
@@ -1465,18 +1434,6 @@
         if (select) select.addEventListener('change', updateCatalogDropdownStatus);
         loadMediaCatalogDropdown();
         loadMediaVisibilityDeps();
-        document.querySelectorAll('.season-content').forEach((content, index) => {
-            if (index > 0) {
-                content.classList.add('season-collapsed');
-                content.style.maxHeight = '0px';
-                content.style.opacity = '0';
-                const arrow = document.getElementById(`season-arrow-${index}`);
-                if (arrow) arrow.style.transform = 'rotate(-90deg)';
-            } else {
-                content.style.maxHeight = content.scrollHeight + 'px';
-                content.style.opacity = '1';
-            }
-        });
     });
 
     let _stQualityId = null;
@@ -1846,7 +1803,7 @@
 
     function subtitleLangOptions() {
         const opts = ['<option value="">Auto-detect</option>'];
-        for (const l of subtitleLanguages) opts.push(`<option value="${l.code}">${l.label}</option>`);
+        for (const l of subtitleLanguages) opts.push(`<option value="${escapeHtml(l.code)}">${escapeHtml(l.label)}</option>`);
         return opts.join('');
     }
 
@@ -1854,7 +1811,7 @@
         const div = document.createElement('div');
         div.className = 'flex flex-col sm:flex-row gap-2';
         div.setAttribute('data-sub-row', '');
-        div.innerHTML = `<input class="field-input flex-1 sub-url" placeholder="Telegram message link" value="${url}">
+        div.innerHTML = `<input class="field-input flex-1 sub-url" placeholder="Telegram message link" value="${escapeHtml(url)}">
             <select class="field-input sub-lang">${subtitleLangOptions()}</select>
             <button type="button" onclick="this.closest('[data-sub-row]').remove()" class="btn-ui btn-ghost w-full sm:w-auto">Remove</button>`;
         document.getElementById('subtitle-rows').appendChild(div);
@@ -1885,12 +1842,12 @@
                 return `<div class="quality-row rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="quality-badge bg-purple-500/15 text-purple-300 border border-purple-500/20">${s.lang_label || s.lang_code || 'Unknown'}</span>
-                            <span class="pill">${where}${s.source || 'auto'}</span>
+                            <span class="quality-badge bg-purple-500/15 text-purple-300 border border-purple-500/20">${escapeHtml(s.lang_label || s.lang_code || 'Unknown')}</span>
+                            <span class="pill">${escapeHtml(where + (s.source || 'auto'))}</span>
                         </div>
-                        <p class="muted mt-2 text-sm break-all">${s.name || ''}</p>
+                        <p class="muted mt-2 text-sm break-all">${escapeHtml(s.name || '')}</p>
                     </div>
-                    <button onclick="removeSubtitle(${s.chat_id}, ${s.msg_id}, this)" class="btn-ui btn-danger w-full sm:w-auto">Delete</button>
+                    <button onclick="removeSubtitle(${Number(s.chat_id)}, ${Number(s.msg_id)}, this)" class="btn-ui btn-danger w-full sm:w-auto">Delete</button>
                 </div>`;
             }).join('');
         } catch (e) {
@@ -1981,18 +1938,9 @@
         window.location.href = manageListUrl();
     }
 
-    function refreshVisibleSeasonHeights() {
-        document.querySelectorAll('.season-content').forEach(content => {
-            if (!content.classList.contains('season-collapsed')) {
-                content.style.maxHeight = content.scrollHeight + 'px';
-            }
-        });
-    }
-
     function switchEditTab(name, doScroll = true) {
         document.querySelectorAll('.edit-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
         document.querySelectorAll('.edit-panel').forEach(p => p.classList.toggle('hidden', p.dataset.panel !== name));
-        if (name === 'content') refreshVisibleSeasonHeights();
         try { history.replaceState(null, '', '#' + name); } catch (e) {}
         if (doScroll) {
             const tabs = document.getElementById('edit-tabs');
@@ -2005,8 +1953,6 @@
         const hash = (location.hash || '').replace('#', '');
         if (valid.includes(hash)) {
             switchEditTab(hash, false);
-        } else {
-            refreshVisibleSeasonHeights();
         }
     });
 

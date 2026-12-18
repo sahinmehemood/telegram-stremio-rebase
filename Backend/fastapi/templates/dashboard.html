@@ -389,6 +389,7 @@
         const activeContainer = document.getElementById('active-streams-container');
         const liveCount = document.getElementById('live-stream-count');
         const liveNowCount = document.getElementById('live-now-count');
+        const sysLive = document.getElementById('sys-live-streams');
         const recentCount = document.getElementById('recent-stream-count');
 
         try {
@@ -403,6 +404,7 @@
 
             if (liveCount) liveCount.textContent = activeStreams.length + ' active';
             if (liveNowCount) liveNowCount.textContent = String(activeStreams.length);
+            if (sysLive) sysLive.textContent = String(activeStreams.length);
             if (recentCount) recentCount.textContent = String(recentStreams.length);
 
             if (activeContainer) {
