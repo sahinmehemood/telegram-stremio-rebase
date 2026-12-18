@@ -64,3 +64,73 @@ working by Yan:
   the second account; settings doc `approver_ids` set to match.
 - `dl_link.py` `resolve_token`: the owner-only branch now also serves
   configured approver IDs (the owner's other accounts).
+
+## Addendum — `staging-rc` (through `b530bc9` + FastAPI cleanup)
+
+- **`Backend/helper/pyro.py`**: bot command menu updated (`BotCommand` entries for
+  `start`, `dl`, `dllist`, `prewarm`, `download`, `downloads`, `lan`, `check`,
+  `clearcache`, `clearprewarm`, `cleardl`; dead `set` entry removed).
+- **`Backend/helper/dl_jobs.py` & `Backend/pyrofork/plugins/_dl_common.py`**:
+  - `dl_jobs.py` provides `BackgroundJobTracker`, `real_stream_active()`, `notify_dm()`,
+    and `load_dl_common()` shared across Save and Pre-Warm plugins/background jobs.
+  - `_dl_common.py` provides shared target/album expansion (`get_album_targets`,
+    `resolve_media_target`, `UserbotUnavailableError`), Pool-copy vs Userbot resolution,
+    inline markup builders (`build_single_dl_markup`, `build_batch_dl_markup`,
+    `build_saved_dl_markup`), live state/route tracking (`remember_msg_live`,
+    `live_msg_route`, `live_msg_states`, `render_saved_card_text`, `safe_edit_markup`),
+    and `resolve_streamer`/`get_cached_streamer` (checking `Backend.helper.stream_pool`
+    first with fallback to `Backend.fastapi.routes.stream_routes`), eliminating the
+    circular import between `dl_link.py` and `local_download_hooks.py`.
+- **`Backend/pyrofork/plugins/dl_link.py` & `local_download_hooks.py`**:
+  - Added `/dllist` (`dl_list_command`), `/download`, `/downloads`, `/lan`, `/cleardl`.
+  - Added album capture, hosted M3U playlist generation (`playlist_handler`), MX Player
+    Pro & VLC 1-tap intent launchers (`/dl/{token}/mx/...`, `/dl/{token}/vlc/...`,
+    `/dl/{token}/mx-playlist/{batch_id}`, `/dl/{token}/vlc-playlist/{batch_id}`),
+    local phone-storage downloads (`local_media_map`, `/sdcard/Download/dl-links` default),
+    LAN/Tailnet/Both stream base routing, and live inline button progress/route sync.
+  - `local_download_hooks.py` dispatches `dlact_callback` via `_DLACT_OPS` per-op handlers
+    (`_on_op_sv`, `_on_op_wm`, `_on_op_rt`, `_on_op_pn`, `_on_op_sb`, `_on_op_wb`,
+    `_on_op_rb`) and `local_download_command` via `_DOWNLOAD_SUBCMDS`, backed by
+    `BackgroundJobTracker` (`_SAVE_JOBS`) and `_dl_common`.
+  - Note: `dl_link.py` retains `dl_auto_link`, `dl_command`, `dl_list_command`, and does
+    not call `set_bot_commands` (`tests/test_static_seams.py`).
+- **`Backend/helper/local_storage.py` & split helper modules**:
+  - `Backend/helper/local_storage.py` focuses on `LocalPolicy`, `build_local_policy`,
+    `RANGES`, Mongo `local_media_map` CRUD, `allocate_file_path`,
+    `prune_expired_and_over_budget`, and `iter_local_file`, loading and re-exporting
+    sibling modules via `Backend/helper/policy_utils.py` (`load_sibling`).
+  - `Backend/helper/lan_routing.py`: `_is_lan_ipv4`, `detect_wifi_ip`,
+    `detect_lan_base_url`, `resolve_stream_bases`, `primary_stream_base_url`,
+    `resolve_request_base_url` (`LAN_MODES`).
+  - `Backend/helper/playlists.py`: `extract_episode_info`, `natural_sort_key`,
+    `render_m3u`, `save_playlist`, `get_playlist`, `update_playlist_messages`,
+    `clear_playlists`.
+  - `Backend/helper/player_launchers.py`: `build_player_intent_uri`,
+    `build_mx_intent_uri`, `build_vlc_intent_uri`, `render_mx_launcher_html`,
+    `render_vlc_launcher_html`, `render_batch_episodes_html`.
+- **`Backend/fastapi/routes/stream_routes.py`**:
+  - Added `playlist_handler` (`GET`/`HEAD /dl/{token}/playlist/{batch_id}.m3u`),
+    `mx_launch_handler`, `vlc_launch_handler`, `mx_playlist_launch_handler`,
+    `vlc_playlist_launch_handler`, and `_try_serve_local` two-pass local-storage fast
+    path (with `X-Stream-Source: local`, `HEAD` support, and `touch_played` tracking).
+  - Unified `media_streamer` + `global_media_streamer` into `_serve_single_telegram_file`,
+    `virtual_media_streamer` + `global_virtual_media_streamer` into
+    `_serve_virtual_telegram_file`, plus shared `_ensure_token_active`,
+    `_require_playlist_doc`, and `_build_stream_meta` helpers.
+- **`Backend/fastapi/routes/stremio_routes.py`**:
+  - Wired `primary_stream_base_url` and `resolve_stream_bases` for LAN/Tailnet/Both
+    stream URL generation.
+- **`Backend/fastapi/routes/api_routes.py` & `Backend/fastapi/main.py`**:
+  - Added `clear_dl_links_api` (`POST /api/admin/dl/clear`), `detect_lan_url_api`
+    (`POST /api/admin/network/detect-lan`), `list_local_downloads_api`
+    (`GET /api/admin/local-downloads`), `pin_local_download_api`
+    (`POST /api/admin/local-downloads/pin`), `delete_local_download_api`
+    (`DELETE /api/admin/local-downloads`), and `clear_local_downloads_api`
+    (`POST /api/admin/local-downloads/clear`).
+  - Settings validation in `update_settings_api` now validates `lan_base_url`,
+    `lan_mode`, `local_dl_enabled`, `local_dl_dir` (defaulting to
+    `local_storage.DEFAULT_LOCAL_DIR`), and clamps `local_dl_max_gb` /
+    `local_dl_expire_days` via `local_storage.RANGES`.
+- **Tests**: `tests/test_dl_link.py`, `tests/test_local_download_and_lan.py`,
+  `tests/test_batch_albums_playlist_and_buttons.py`, `tests/test_clear_commands_and_live.py`,
+  `tests/test_release_bugfixes.py`.

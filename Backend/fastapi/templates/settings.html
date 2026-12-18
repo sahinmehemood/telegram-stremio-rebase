@@ -1460,16 +1460,17 @@ function toggleMediaflowFields() {
     if (pwdWrap) pwdWrap.style.display = (hasProxy && toggle.checked) ? '' : 'none';
 }
 
+function toggleSecretVisibility(inputId, iconId) {
+    const input = document.getElementById(inputId);
+    const icon = document.getElementById(iconId);
+    if (!input) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    if (icon) icon.className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+}
+
 function toggleMfPwdVisibility() {
-    const input = document.getElementById('mediaflow_password');
-    const icon = document.getElementById('mf-eye-icon');
-    if (input.type === 'password') {
-        input.type = 'text';
-        icon.className = 'fa-solid fa-eye-slash';
-    } else {
-        input.type = 'password';
-        icon.className = 'fa-solid fa-eye';
-    }
+    toggleSecretVisibility('mediaflow_password', 'mf-eye-icon');
 }
 
 function toggleSkipDeleteField() {
@@ -1561,24 +1562,25 @@ function toggleFanartShuffle() {
 
 /* ── Password visibility ──────────────────────────────────────────────── */
 function togglePwdVisibility() {
-    const input = document.getElementById('admin_password');
-    const icon  = document.getElementById('eye-icon');
-    if (input.type === 'password') {
-        input.type = 'text';
-        icon.className = 'fa-solid fa-eye-slash';
-    } else {
-        input.type = 'password';
-        icon.className = 'fa-solid fa-eye';
-    }
+    toggleSecretVisibility('admin_password', 'eye-icon');
 }
 
-/* ── Session secret generator ─────────────────────────────────────────── */
-function generateSessionSecret() {
-    const bytes = new Uint8Array(32);
+/* ── Secret generators ────────────────────────────────────────────────── */
+function _fillGeneratedSecret(inputId, byteCount, alphabet, iconId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const bytes = new Uint8Array(byteCount);
     crypto.getRandomValues(bytes);
-    const input = document.getElementById('session_secret');
-    input.value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    input.value = alphabet
+        ? Array.from(bytes, b => alphabet[b % alphabet.length]).join('')
+        : Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
     input.type = 'text';
+    const icon = iconId ? document.getElementById(iconId) : null;
+    if (icon) icon.className = 'fa-solid fa-eye-slash';
+}
+
+function generateSessionSecret() {
+    _fillGeneratedSecret('session_secret', 32);
 }
 
 /* ── Multi-value list helpers ─────────────────────────────────────────── */
@@ -1714,15 +1716,42 @@ function collectList(listKey) {
 /* ── Save ──────────────────────────────────────────────────────────────── */
 
 function toggleWebdavPwdVisibility() {
-    const input = document.getElementById('webdav_password');
-    const icon = document.getElementById('webdav-eye-icon');
-    if (!input) return;
-    if (input.type === 'password') {
-        input.type = 'text';
-        if (icon) icon.className = 'fa-solid fa-eye-slash';
-    } else {
-        input.type = 'password';
-        if (icon) icon.className = 'fa-solid fa-eye';
+    toggleSecretVisibility('webdav_password', 'webdav-eye-icon');
+}
+
+async function fetchJson(url, options) {
+    const res = await fetch(url, options);
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    return { ok: res.ok, status: res.status, data };
+}
+
+async function postAdminAction({
+    url, method = 'POST', body, btnId, confirmMsg,
+    okMsg, okTitle = 'Cleared', errMsg = 'Action failed.', errTitle = 'Error',
+    netMsg = 'Network error — could not reach server.', onSuccess,
+}) {
+    if (confirmMsg && !confirm(confirmMsg)) return;
+    const btn = btnId ? document.getElementById(btnId) : null;
+    if (btn) btn.disabled = true;
+    try {
+        const opts = { method };
+        if (body !== undefined) {
+            opts.headers = { 'Content-Type': 'application/json' };
+            opts.body = JSON.stringify(body);
+        }
+        const { ok, data } = await fetchJson(url, opts);
+        if (ok) {
+            const msg = typeof okMsg === 'function' ? okMsg(data) : (data.message || okMsg);
+            if (msg) showToast(msg, 'success', okTitle);
+            if (onSuccess) await onSuccess(data);
+        } else {
+            showToast(data.detail || errMsg, 'error', errTitle);
+        }
+    } catch (err) {
+        showToast(netMsg, 'error', 'Error');
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
@@ -1755,85 +1784,48 @@ function updateBufferEstimate() {
     const c = parseInt(document.getElementById('buffer_cache_mb').value, 10) || 0;
     el.textContent = `≈ ${r} MiB read-ahead · ${w} workers across your bot clients · ${c} MiB chunk cache`;
 }
-async function clearBufferCache() {
-    const btn = document.getElementById('clear-buffer-cache-btn');
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('/api/admin/buffer/clear-cache', { method: 'POST' });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Chunk cache cleared.', 'success', 'Cleared');
-            await pollSettingsLiveStats();
-        } else {
-            showToast(data.detail || 'Could not clear cache.', 'error', 'Error');
-        }
-    } catch (err) {
-        showToast('Network error — could not reach server.', 'error', 'Error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
+function clearBufferCache() {
+    return postAdminAction({
+        url: '/api/admin/buffer/clear-cache',
+        btnId: 'clear-buffer-cache-btn',
+        okMsg: 'Chunk cache cleared.',
+        errMsg: 'Could not clear cache.',
+        onSuccess: () => pollSettingsLiveStats(),
+    });
 }
 
-async function clearPrewarm() {
-    const btn = document.getElementById('clear-prewarm-btn');
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('/api/admin/prewarm/clear', { method: 'POST' });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Pre-Warm cleared.', 'success', 'Cleared');
-            await pollSettingsLiveStats();
-        } else {
-            showToast(data.detail || 'Could not clear Pre-Warm.', 'error', 'Error');
-        }
-    } catch (err) {
-        showToast('Network error — could not reach server.', 'error', 'Error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
+function clearPrewarm() {
+    return postAdminAction({
+        url: '/api/admin/prewarm/clear',
+        btnId: 'clear-prewarm-btn',
+        okMsg: 'Pre-Warm cleared.',
+        errMsg: 'Could not clear Pre-Warm.',
+        onSuccess: () => pollSettingsLiveStats(),
+    });
 }
 
-async function clearDlLinks() {
-    if (!confirm('Delete ALL pooled DL Channel posts and clear the DL Index?')) return;
-    const btn = document.getElementById('clear-dl-links-btn');
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('/api/admin/dl/clear', { method: 'POST' });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'DL links cleared.', 'success', 'Cleared');
-            await pollSettingsLiveStats();
-        } else {
-            showToast(data.detail || 'Could not clear DL links.', 'error', 'Error');
-        }
-    } catch (err) {
-        showToast('Network error — could not reach server.', 'error', 'Error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
+function clearDlLinks() {
+    return postAdminAction({
+        url: '/api/admin/dl/clear',
+        btnId: 'clear-dl-links-btn',
+        confirmMsg: 'Delete ALL pooled DL Channel posts and clear the DL Index?',
+        okMsg: 'DL links cleared.',
+        errMsg: 'Could not clear DL links.',
+        onSuccess: () => pollSettingsLiveStats(),
+    });
 }
 
 function toggleBridgeSecretVisibility() {
-    const inp = document.getElementById('library_bridge_secret');
-    const icon = document.getElementById('bridge-eye-icon');
-    if (!inp) return;
-    const show = inp.type === 'password';
-    inp.type = show ? 'text' : 'password';
-    if (icon) icon.className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+    toggleSecretVisibility('library_bridge_secret', 'bridge-eye-icon');
 }
 
 function generateBridgeSecret() {
-    const inp = document.getElementById('library_bridge_secret');
-    if (!inp) return;
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    let out = '';
-    for (const b of bytes) out += chars[b % chars.length];
-    inp.value = out;
-    inp.type = 'text';
-    const icon = document.getElementById('bridge-eye-icon');
-    if (icon) icon.className = 'fa-solid fa-eye-slash';
+    _fillGeneratedSecret(
+        'library_bridge_secret',
+        24,
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_',
+        'bridge-eye-icon',
+    );
     showToast('Generated new secret — Copy it and tap Save.', 'info', 'Generated');
 }
 
@@ -1971,24 +1963,24 @@ function renderLocalFiles(files) {
     });
 }
 
-async function detectLanUrl() {
-    const btn = document.getElementById('detect-lan-btn');
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('/api/admin/network/detect-lan', { method: 'POST' });
-        const data = await res.json();
-        if (res.ok && data.lan_base_url) {
+function detectLanUrl() {
+    return postAdminAction({
+        url: '/api/admin/network/detect-lan',
+        btnId: 'detect-lan-btn',
+        okTitle: 'Wi-Fi IP Detected',
+        okMsg: d => d.lan_base_url ? `Detected ${d.lan_base_url} — tap Save to apply.` : '',
+        errMsg: 'Could not detect LAN IP.',
+        errTitle: 'Detection Failed',
+        netMsg: 'Network error detecting Wi-Fi IP.',
+        onSuccess: d => {
+            if (!d.lan_base_url) {
+                showToast(d.detail || 'Could not detect LAN IP.', 'error', 'Detection Failed');
+                return;
+            }
             const el = document.getElementById('lan_base_url');
-            if (el) el.value = data.lan_base_url;
-            showToast(`Detected ${data.lan_base_url} — tap Save to apply.`, 'success', 'Wi-Fi IP Detected');
-        } else {
-            showToast(data.detail || 'Could not detect LAN IP.', 'error', 'Detection Failed');
-        }
-    } catch (e) {
-        showToast('Network error detecting Wi-Fi IP.', 'error', 'Error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
+            if (el) el.value = d.lan_base_url;
+        },
+    });
 }
 
 async function copyLocalLink(url) {
@@ -2000,63 +1992,42 @@ async function copyLocalLink(url) {
     }
 }
 
-async function pinLocalDownload(key, pinned) {
-    try {
-        const res = await fetch('/api/admin/local-downloads/pin', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key, pinned }),
-        });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Updated.', 'success');
-            renderLiveStats(data);
-        } else {
-            showToast(data.detail || 'Failed to update pin.', 'error', 'Error');
-        }
-    } catch (e) {
-        showToast('Network error.', 'error', 'Error');
-    }
+function pinLocalDownload(key, pinned) {
+    return postAdminAction({
+        url: '/api/admin/local-downloads/pin',
+        body: { key, pinned },
+        okTitle: '',
+        okMsg: 'Updated.',
+        errMsg: 'Failed to update pin.',
+        netMsg: 'Network error.',
+        onSuccess: d => renderLiveStats(d),
+    });
 }
 
-async function deleteLocalDownload(key, name) {
-    if (!confirm(`Delete "${name || key}" from phone storage?`)) return;
-    try {
-        const res = await fetch(`/api/admin/local-downloads?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Deleted.', 'success', 'Deleted');
-            renderLiveStats(data);
-        } else {
-            showToast(data.detail || 'Could not delete file.', 'error', 'Error');
-        }
-    } catch (e) {
-        showToast('Network error.', 'error', 'Error');
-    }
+function deleteLocalDownload(key, name) {
+    return postAdminAction({
+        url: `/api/admin/local-downloads?key=${encodeURIComponent(key)}`,
+        method: 'DELETE',
+        confirmMsg: `Delete "${name || key}" from phone storage?`,
+        okMsg: 'Deleted.',
+        okTitle: 'Deleted',
+        errMsg: 'Could not delete file.',
+        netMsg: 'Network error.',
+        onSuccess: d => renderLiveStats(d),
+    });
 }
 
-async function clearLocalDownloads() {
-    if (!confirm('Delete all unpinned local downloads from phone storage?')) return;
-    const btn = document.getElementById('clear-local-dl-btn');
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('/api/admin/local-downloads/clear', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ include_pinned: false }),
-        });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Local files cleared.', 'success', 'Cleared');
-            renderLiveStats(data);
-        } else {
-            showToast(data.detail || 'Could not clear local files.', 'error', 'Error');
-        }
-    } catch (e) {
-        showToast('Network error.', 'error', 'Error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
+function clearLocalDownloads() {
+    return postAdminAction({
+        url: '/api/admin/local-downloads/clear',
+        btnId: 'clear-local-dl-btn',
+        confirmMsg: 'Delete all unpinned local downloads from phone storage?',
+        body: { include_pinned: false },
+        okMsg: 'Local files cleared.',
+        errMsg: 'Could not clear local files.',
+        netMsg: 'Network error.',
+        onSuccess: d => renderLiveStats(d),
+    });
 }
 
 async function pollSettingsLiveStats() {

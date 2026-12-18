@@ -42,3 +42,14 @@ Diff vs `e4f1169`:
 - Changed files are sha256-identical assembly ↔ proof (hashes above).
 - Post-removal grep (plain text read) on both trees over the 5 files: `donate.weebzonex` = 0, `_donation` = 0, case-insensitive `donat` = 0 in every file.
 - Fork regression test `test_donation_removed` (`tests/test_static_seams.py`, present in both assembled trees): its assertions were replicated exactly as text checks (for each of the 5 files: `"donate.weebzonex" not in text` and `"_donation" not in text`) — PASS in both trees. Pytest itself was not executed in this session (see application report for why).
+
+## Addendum — `staging-rc` (through `b530bc9` + FastAPI cleanup)
+
+- **Donation / upstream banner removal verified**:
+  - `Backend/fastapi/templates/base.html` had the upstream promo/banner markup removed (`da52b75`) and responsive header wrapping (`flex-wrap: wrap`) added (`4846292`); `test_donation_removed` continues to pass across all 5 files.
+- **Minimalist UI & low-strain theme system (`Backend/fastapi/themes.py` + `Backend/fastapi/templates/*.html`)**:
+  - `THEMES` expanded to 10 themes (`ink`, `paper` default, `night`, `mono`, `slate`, `snow`, `dusk`, `moss`, `nord`, `sand`), each carrying `colors.on_primary` for contrast (`stremio_configure.html` and admin templates updated to match).
+  - Settings, Tools, Dashboard, Media Edit, Access, Subscriptions, Requests, and Catalogs templates unified to the mobile-first minimalist Settings aesthetic (`4fd5b3d`, `66ce0ab`, `a174ac9`, `4846292`, `b530bc9`).
+- **Route & bugfix polish**:
+  - `Backend/fastapi/routes/template_routes.py`: `edit_media_page` preserves `HTTPException` (e.g. 404) instead of wrapping it into HTTP 500 (`tests/test_release_bugfixes.py`).
+  - `Backend/helper/pyro.py`: `get_readable_time` formats durations >= 24 days cleanly using `divmod` instead of `%d` day-of-month formatting.

@@ -29,24 +29,30 @@ RANGES = {
 }
 
 
-def _as_int(value: Any, default: int) -> int:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            return default
-    return default
+import importlib.util
+import sys
+from pathlib import Path
+
+if "Backend.helper.policy_utils" in sys.modules:
+    _pu = sys.modules["Backend.helper.policy_utils"]
+elif hasattr(sys.modules.get("Backend.helper"), "__path__"):
+    from Backend.helper import policy_utils as _pu
+else:
+    _pu = sys.modules.get("_backend_helper_policy_utils")
+    if _pu is None:
+        _spec = importlib.util.spec_from_file_location(
+            "_backend_helper_policy_utils",
+            Path(__file__).resolve().with_name("policy_utils.py"),
+        )
+        _pu = importlib.util.module_from_spec(_spec)
+        sys.modules["_backend_helper_policy_utils"] = _pu
+        _spec.loader.exec_module(_pu)
+
+_as_int = _pu.as_int
 
 
 def _clamp_key(data: Dict[str, Any], key: str, default: int) -> int:
-    low, high = RANGES[key]
-    return max(low, min(high, _as_int(data.get(key), default)))
+    return _pu.clamp_key(data, key, default, RANGES)
 
 
 @dataclass(frozen=True)

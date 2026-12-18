@@ -274,6 +274,8 @@ def install_stubs():
     return SimpleNamespace(db_state=state, captured=captured, botmod=botmod,
                            settings=current, Client=Client, doctor=doctor,
                            sys_modules={
+                               "pyrogram": pyro,
+                               "pyrogram.types": pyro_types,
                                "Backend": backend, "Backend.db": db,
                                "Backend.config": config,
                                "Backend.pyrofork": pyrofork,
@@ -1054,6 +1056,311 @@ def test_index_docs_top_limit_and_projection_fallback():
         assert seen_projections and seen_projections[0] == dl._INDEX_PROJECTION
         assert [d["msg_id"] for d in filtered] == [59, 58], filtered
     run(main())
+
+
+def test_dl_jobs_tracker_and_helpers():
+    saved_mods = dict(sys.modules)
+    try:
+        reset()
+        dj = load_module("dl_jobs_under_test", ROOT / "Backend/helper/dl_jobs.py")
+
+        async def main():
+            # BackgroundJobTracker: eviction, generation guard, finalize_total, throttling, cancel
+            tr = dj.BackgroundJobTracker(max_jobs=2, throttle_s=10.0)
+            events = []
+
+            async def _on_prog(job):
+                events.append((job["job_id"], job["state"], job["done"]))
+
+            j1 = tr.register("j1", 2, "saving", on_progress=_on_prog)
+            j2 = tr.register("j2", 1, "saving")
+            j3 = tr.register("j3", 1, "saving")
+            assert "j1" not in tr.jobs and set(tr.jobs.keys()) == {"j2", "j3"}
+
+            tr.finalize_total("j2", 0)
+            assert "j2" not in tr.jobs
+            tr.finalize_total("j3", 4)
+            assert tr.jobs["j3"]["total"] == 4
+
+            j4 = tr.register("j4", 2, "saving", on_progress=_on_prog)
+            await tr.notify_progress(j4, force=False)  # first call runs (last_edit_ts was 0)
+            await tr.notify_progress(j4, force=False)  # throttled
+            assert len(events) == 1
+            await tr.notify_progress(j4, force=True)   # forced bypasses throttle
+            assert len(events) == 2
+
+            marked = tr.mark_cancelled(["j4"], from_state="saving", to_state="cancelled", dispatch_async=False)
+            assert len(marked) == 1 and j4["state"] == "cancelled"
+
+            old_gen = tr.generation
+            tr.clear()
+            assert tr.generation == old_gen + 1 and tr.get("j4") is None
+
+            # real_stream_active() ignores prewarm streams, detects real active streams
+            cdl = types.ModuleType("Backend.helper.custom_dl")
+            cdl.ACTIVE_STREAMS = {
+                "pw1": {"status": "active", "meta": {"prewarm": True}},
+            }
+            sys.modules["Backend.helper.custom_dl"] = cdl
+            assert dj.real_stream_active() is False
+            cdl.ACTIVE_STREAMS["r1"] = {"status": "active", "meta": {"title": "Ep 1"}}
+            assert dj.real_stream_active() is True
+
+            # notify_dm sends HTML via StreamBot
+            sent = []
+
+            class _Bot:
+                async def send_message(self, chat_id, text, **kw):
+                    sent.append((chat_id, text, kw))
+
+            STUBS.botmod.StreamBot = _Bot()
+            await dj.notify_dm(111, 22, "<b>ok</b>")
+            assert len(sent) == 1 and sent[0][0] == 111 and sent[0][1] == "<b>ok</b>"
+
+        run(main())
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved_mods)
+
+
+def test_dl_common_resolve_streamer_prefers_stream_pool_and_falls_back():
+    saved_mods = dict(sys.modules)
+    try:
+        reset()
+
+        async def main():
+            STUBS.botmod.multi_clients = {0: "C0"}
+            sp = types.ModuleType("Backend.helper.stream_pool")
+            sp.select_best_client = lambda dc=0: 0
+            sp.get_streamer = lambda cli, idx: ("FROM_POOL", cli, idx)
+            sp.get_userbot_streamer = lambda: ("UB_POOL",)
+            sp.get_parallel_prefetch = lambda n: (2, 3)
+
+            async def _gather_pool(*a, **k):
+                return ["EXTRA_POOL"]
+
+            sp.gather_extra_clients = _gather_pool
+            sys.modules["Backend.helper.stream_pool"] = sp
+
+            st, idx, extras, par, pf = await dl._c.resolve_streamer(use_userbot=False, chat_id=1, msg_id=2)
+            assert st == ("FROM_POOL", "C0", 0) and extras == ["EXTRA_POOL"] and (par, pf) == (2, 3)
+
+            # Remove stream_pool -> falls back cleanly to Backend.fastapi.routes.stream_routes
+            sys.modules.pop("Backend.helper.stream_pool", None)
+            sr = types.ModuleType("Backend.fastapi.routes.stream_routes")
+            sr.select_best_client = lambda dc=0: 0
+            sr._get_streamer = lambda cli, idx: ("FROM_ROUTES", cli, idx)
+            sr._get_userbot_streamer = lambda: ("UB_ROUTES",)
+            sr.get_parallel_prefetch = lambda n: (1, 1)
+
+            async def _gather_routes(*a, **k):
+                return []
+
+            sr.gather_extra_clients = _gather_routes
+            sys.modules["Backend.fastapi"] = types.ModuleType("Backend.fastapi")
+            sys.modules["Backend.fastapi.routes"] = types.ModuleType("Backend.fastapi.routes")
+            sys.modules["Backend.fastapi.routes.stream_routes"] = sr
+
+            # Block real Backend.helper.stream_pool file import by setting None entry -> ImportError triggers fallback
+            sys.modules["Backend.helper.stream_pool"] = None
+            st2, *_ = await dl._c.resolve_streamer(use_userbot=False, chat_id=1, msg_id=2)
+            assert st2 == ("FROM_ROUTES", "C0", 0)
+
+        run(main())
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved_mods)
+
+
+def test_refactored_local_download_and_prewarm_plugins():
+    saved_mods = dict(sys.modules)
+    try:
+        reset()
+
+        class _Btn:
+            def __init__(self, text, callback_data=None, url=None):
+                self.text = text
+                self.callback_data = callback_data
+                self.url = url
+
+        class _Markup:
+            def __init__(self, rows):
+                self.inline_keyboard = rows
+
+        class _PyroClient(STUBS.Client):
+            cb_handlers = []
+
+            @classmethod
+            def on_callback_query(cls, flt=None):
+                def deco(fn):
+                    cls.cb_handlers.append(fn)
+                    return fn
+                return deco
+
+        sys.modules["pyrogram"].Client = _PyroClient
+        sys.modules["pyrogram"].filters = SimpleNamespace(
+            private=_Filter(), document=_Filter(), video=_Filter(),
+            command=lambda *a, **k: _Filter(),
+            regex=lambda *a, **k: _Filter(),
+        )
+        pt = sys.modules["pyrogram.types"]
+        pt.InlineKeyboardButton = _Btn
+        pt.InlineKeyboardMarkup = _Markup
+        pt.CallbackQuery = object
+        sys.modules.setdefault("aiofiles", types.ModuleType("aiofiles"))
+
+        ls_mod = load_module("ls_plug_test", ROOT / "Backend/helper/local_storage.py")
+        pw_mod = load_module("pw_plug_test", ROOT / "Backend/helper/prewarm.py")
+        dj_mod = load_module("dj_plug_test", ROOT / "Backend/helper/dl_jobs.py")
+        sb_mod = sys.modules["Backend.helper.stream_buffer"]
+        sb_mod.get_policy = lambda: SimpleNamespace(enabled=True, profile="balanced", workers=4, per_client_cap=4, cache_mb=48)
+        sb_mod.get_cache = lambda: SimpleNamespace(delete_many=lambda keys: 0, has_all=lambda keys: False)
+        sb_mod.cache_key = lambda *a: a
+
+        cdl = types.ModuleType("Backend.helper.custom_dl")
+        cdl.ACTIVE_STREAMS = {}
+
+        sys.modules.update({
+            "Backend.helper.local_storage": ls_mod,
+            "Backend.helper.prewarm": pw_mod,
+            "Backend.helper.dl_jobs": dj_mod,
+            "Backend.helper.custom_dl": cdl,
+        })
+
+        plugins_pkg = types.ModuleType("Backend.pyrofork.plugins")
+        plugins_pkg.__path__ = [str(ROOT / "Backend/pyrofork/plugins")]
+        sys.modules["Backend.pyrofork.plugins"] = plugins_pkg
+
+        common_mod = load_module("Backend.pyrofork.plugins._dl_common", ROOT / "Backend/pyrofork/plugins/_dl_common.py")
+        dl_mod = load_module("Backend.pyrofork.plugins.dl_link", ROOT / "Backend/pyrofork/plugins/dl_link.py")
+        pw_hooks = load_module("Backend.pyrofork.plugins.prewarm_hooks", ROOT / "Backend/pyrofork/plugins/prewarm_hooks.py")
+        ld_hooks = load_module("Backend.pyrofork.plugins.local_download_hooks", ROOT / "Backend/pyrofork/plugins/local_download_hooks.py")
+        plugins_pkg._dl_common = common_mod
+        plugins_pkg.dl_link = dl_mod
+        plugins_pkg.prewarm_hooks = pw_hooks
+        plugins_pkg.local_download_hooks = ld_hooks
+
+        assert not hasattr(ld_hooks, "_current_batch_states")
+        assert not hasattr(ld_hooks, "_cancel_all")
+        for sym in (
+            "build_single_dl_markup", "build_batch_dl_markup", "build_saved_dl_markup",
+            "dlact_callback", "_advance_save_job", "register_save_job", "get_save_job_toast",
+            "cancel_local_downloads", "clear_local_downloads", "local_storage_snapshot",
+            "_valid_tg_button_url", "_MSG_LIVE", "_SAVE_JOBS",
+            "_remember_msg_live", "_live_msg_route", "_live_msg_states",
+        ):
+            assert hasattr(ld_hooks, sym), sym
+        for sym in (
+            "_advance_job", "register_warm_job", "get_warm_job_toast", "clear_prewarm",
+            "is_already_warmed", "enqueue_prewarm_direct", "is_warm_job_active", "_run_warm",
+            "_PREWARM_JOBS",
+        ):
+            assert hasattr(pw_hooks, sym), sym
+
+        coll = FakeColl()
+        sys.modules["Backend.db"].dbs = {"tracking": {
+            "local_media_map": coll,
+            "dl_playlists": FakeColl(),
+            "dl_link_map": FakeColl(),
+        }}
+
+        STUBS.settings.local_dl_enabled = True
+        STUBS.settings.local_dl_dir = "/tmp/dl-test"
+        STUBS.settings.local_dl_max_gb = 20
+        STUBS.settings.local_dl_expire_days = 3
+        STUBS.settings.lan_base_url = "http://192.168.1.50:8000"
+        STUBS.settings.lan_mode = "both"
+        STUBS.settings.prewarm_enabled = True
+        STUBS.settings.prewarm_head_mb = 16
+        STUBS.settings.prewarm_tail_mb = 4
+        STUBS.settings.dl_channel_id = str(DL_ID)
+        STUBS.settings.to_dict = lambda: dict(vars(STUBS.settings))
+
+        async def main():
+            # /prewarm pool enqueue honors dl_link._pool_copy override + status/cancel/clear
+            async def _fake_pool_copy(cli, tgt, dl_id):
+                return 777, False
+
+            dl_mod._pool_copy = _fake_pool_copy
+            pw_hooks._ensure_worker = lambda: None
+            m_pw = FakeMessage(user=FakeUser(OWNER), reply_to=FakeMessage(mid=5, user=FakeUser(OWNER), document=FakeMedia()))
+            m_pw.command = ["prewarm"]
+            await pw_hooks.prewarm_command(FakeClient(), m_pw)
+            assert m_pw.replies and "Queued Pre-Warm" in m_pw.replies[0]
+
+            m_st = FakeMessage(user=FakeUser(OWNER))
+            m_st.command = ["prewarm", "status"]
+            await pw_hooks.prewarm_command(FakeClient(), m_st)
+            assert "Pre-Warm Status" in m_st.replies[0]
+
+            m_can = FakeMessage(user=FakeUser(OWNER))
+            m_can.command = ["prewarm", "cancel"]
+            await pw_hooks.prewarm_command(FakeClient(), m_can)
+            assert "Pre-Warm cancelled" in m_can.replies[0]
+
+            m_clr = FakeMessage(user=FakeUser(OWNER))
+            m_clr.command = ["clearprewarm"]
+            await pw_hooks.clear_prewarm_command(FakeClient(), m_clr)
+            assert "Pre-Warm cleared" in m_clr.replies[0]
+
+            # /download status/list/cancel/clear + dlact_callback ops (noop, rt, sv, sb, wb, rb)
+            ld_hooks._ensure_worker = lambda: None
+            m_dl_st = FakeMessage(user=FakeUser(OWNER))
+            m_dl_st.command = ["download", "status"]
+            await ld_hooks.local_download_command(FakeClient(), m_dl_st)
+            assert "Local Storage Status" in m_dl_st.replies[0]
+
+            m_dl_ls = FakeMessage(user=FakeUser(OWNER))
+            m_dl_ls.command = ["downloads"]
+            await ld_hooks.local_download_command(FakeClient(), m_dl_ls)
+            assert "No saved local files yet" in m_dl_ls.replies[0]
+
+            answers = []
+
+            class _CQ:
+                def __init__(self, uid, data, msg):
+                    self.from_user = FakeUser(uid)
+                    self.data = data
+                    self.message = msg
+
+                async def answer(self, text="", show_alert=False):
+                    answers.append((text, show_alert))
+
+            card = SimpleNamespace(
+                id=300, chat=SimpleNamespace(id=OWNER), text="init",
+                reply_to_message=FakeMessage(mid=10, user=FakeUser(OWNER), document=FakeMedia()),
+                reply_markup=ld_hooks.build_single_dl_markup(DL_ID, 501, token="TOK", encoded="ENC", name="Ep.mkv"),
+            )
+
+            async def _edit_text(txt, **kw):
+                card.text = txt
+                if "reply_markup" in kw:
+                    card.reply_markup = kw["reply_markup"]
+
+            async def _edit_mk(mk):
+                card.reply_markup = mk
+
+            card.edit_text = _edit_text
+            card.edit_reply_markup = _edit_mk
+
+            await ld_hooks.dlact_callback(FakeClient(), _CQ(OWNER, "dlact:noop", card))
+            assert answers[-1] == ("", False)
+
+            await ld_hooks.dlact_callback(FakeClient(), _CQ(OWNER, f"dlact:rt:{DL_ID}:501:lan", card))
+            assert answers[-1][0] == "Route: LAN" and "192.168.1.50:8000" in card.text
+
+            await ld_hooks.dlact_callback(FakeClient(), _CQ(OWNER, f"dlact:sv:{DL_ID}:501", card))
+            assert "Saving" in answers[-1][0]
+            assert any(b.text == "↓ 0%" for b in card.reply_markup.inline_keyboard[0])
+
+            ld_hooks.cancel_local_downloads(None)
+            assert ld_hooks._SAVE_JOBS[f"s:{DL_ID}:501"]["state"] == "cancelled"
+
+        run(main())
+    finally:
+        sys.modules.clear()
+        sys.modules.update(saved_mods)
+        dl._c.register_dl_link_module(dl)
 
 
 if __name__ == "__main__":

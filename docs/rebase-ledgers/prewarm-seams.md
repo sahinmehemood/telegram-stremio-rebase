@@ -114,3 +114,38 @@ double-warm or fight. The only proximity is naming.
   this phase — they belong to other workstreams and were not force-fit here.
 - `Backend/__main__.py`, `Backend/fastapi/routes/stream_routes.py`, `receiver.py`,
   `Backend/helper/pyro.py` — no Pre-Warm seam in the own tree; unchanged by this phase.
+
+## Addendum — `staging-rc` (through `b530bc9` + FastAPI cleanup)
+
+Per the owner's standing rules (`AGENTS.md`), Pre-Warm was redesigned to **manual,
+chunks-only head+tail warming** (`/prewarm`, no TMDB/poster fetches and no automatic
+background channel triggers):
+
+- **`Backend/helper/prewarm.py` & `Backend/helper/policy_utils.py`**:
+  - Replaced profile/auto-trigger keys with `prewarm_enabled` (bool, default `False`),
+    `prewarm_head_mb` (default `24`, `RANGES` `(1, 256)`), and `prewarm_tail_mb`
+    (default `8`, `RANGES` `(0, 128)`), plus `PrewarmPolicy`, `build_policy`, `warm_plan`,
+    `plan_mb`. Integer clamping delegates to `policy_utils` (`as_int`, `clamp_key`) with
+    standalone fallback for `tests/_loader.py`.
+- **`Backend/helper/settings_manager.py`**:
+  - `_DEFAULTS` and `Settings` properties updated to `prewarm_enabled`,
+    `prewarm_head_mb`, `prewarm_tail_mb`.
+- **`Backend/fastapi/routes/api_routes.py` & `Backend/fastapi/main.py`**:
+  - `update_settings_api` validates `prewarm_head_mb` and `prewarm_tail_mb` via
+    `_clamp_int_fields(..., _prewarm_ranges)` and coerces `prewarm_enabled` via `bool_keys`.
+  - Added `clear_prewarm_api` (`POST /api/admin/prewarm/clear`) and `prewarm` field in
+    `get_settings_live_stats_api` (`GET /api/admin/settings/live-stats`).
+- **`Backend/fastapi/routes/template_routes.py`**:
+  - `settings_page` injects `prewarm_health` via `prewarm_snapshot()`.
+- **`Backend/fastapi/templates/settings.html`**:
+  - Pre-Warm card exposes `prewarm_enabled`, `prewarm_head_mb`, `prewarm_tail_mb`,
+    live health counters (`prewarm-today-val`, `prewarm-cached-val`, `prewarm-queued-val`),
+    and `clear-prewarm-btn` wired to `clearPrewarm()` -> `postAdminAction(...)`.
+- **`Backend/pyrofork/plugins/prewarm_hooks.py`, `Backend/helper/dl_jobs.py`, `Backend/pyrofork/plugins/_dl_common.py` & `Backend/helper/pyro.py`**:
+  - Manual `/prewarm` + `/clearprewarm` commands (`_PREWARM_SUBCMDS` dispatch),
+    `prewarm_snapshot()`, `clear_prewarm()`, and silent live inline button progress
+    (`_PREWARM_JOBS` backed by `dl_jobs.BackgroundJobTracker` + `_advance_job`, plus
+    `real_stream_active()`, `notify_dm()`, `load_dl_common()`, and
+    `_dl_common.resolve_streamer` / `resolve_media_target`).
+- **Tests**: `tests/test_wave2_prewarm.py`, `tests/test_plugins_and_settings.py`,
+  `tests/test_clear_commands_and_live.py`, `tests/test_release_bugfixes.py`.

@@ -43,14 +43,149 @@ from Backend.pyrofork.bot import (
     work_loads,
 )
 
-router = APIRouter(tags=["Streaming"])
+try:
+    from Backend.helper import stream_pool as _sp
+except ImportError:
+    _sp = None
 
-_streamer_by_client: Dict = {}
-_rr_counter: int = 0
-_pool: ContextVar = ContextVar("pool", default=None)
+router = APIRouter(tags=["Streaming"])
 
 _title_cache = BoundedDict(2000)
 _TITLE_CACHE_TTL = 300
+
+
+#----- Periodically decay recorded client failure counters
+async def decay_client_failures() -> None:
+    while True:
+        await asyncio.sleep(300)
+        for k in list(client_failures):
+            if client_failures.get(k, 0) > 0:
+                client_failures[k] = max(0, client_failures[k] - 1)
+
+
+if _sp is not None:
+    _streamer_by_client = _sp._streamer_by_client
+    _pool = _sp._pool
+    _clients = _sp._clients
+    select_best_client = _sp.select_best_client
+    get_parallel_prefetch = _sp.get_parallel_prefetch
+    _get_streamer = _sp.get_streamer
+    _get_userbot_streamer = _sp.get_userbot_streamer
+    warm_streamers = _sp.warm_streamers
+    _prefetch_for = _sp.prefetch_for
+    gather_extra_clients = _sp.gather_extra_clients
+    _db_client = _sp.db_client
+else:
+    _streamer_by_client: Dict = {}
+    _rr_counter: int = 0
+    _pool: ContextVar = ContextVar("pool", default=None)
+    _userbot_streamer: ByteStreamer = None
+
+    def _clients() -> dict:
+        return _pool.get() or multi_clients
+
+    #----- Pick the least-loaded client, preferring the target DC, round-robin on ties
+    def select_best_client(target_dc: int) -> int:
+        global _rr_counter
+        clients = _clients()
+        cooldowns = sb.get_cooldowns()
+
+        def _score(idx: int) -> int:
+            cooldown_pen = 1000 if cooldowns.is_cooling(idx) else 0
+            return work_loads.get(idx, 0) + 3 * client_failures.get(idx, 0) + cooldown_pen
+
+        if target_dc > 0:
+            matching = [idx for idx, dc in client_dc_map.items() if dc == target_dc and idx in clients]
+        else:
+            matching = []
+        if not matching:
+            matching = list(clients.keys())
+        if not matching:
+            return 0
+        min_score = min(_score(i) for i in matching)
+        tied = sorted(i for i in matching if _score(i) == min_score)
+        selected = tied[_rr_counter % len(tied)]
+        _rr_counter = (_rr_counter + 1) % max(len(clients), 1)
+        return selected
+
+    #----- Parallelism/prefetch factor scaled by the number of clients
+    def get_parallel_prefetch(client_count: int) -> tuple[int, int]:
+        value = min(max(math.ceil(client_count / 5), 1), 5)
+        return value, value
+
+    #----- Reuse (or lazily create) the cached ByteStreamer for a client index
+    def _get_streamer(tg_client, index: int) -> ByteStreamer:
+        if tg_client not in _streamer_by_client:
+            _streamer_by_client[tg_client] = BufferedByteStreamer(tg_client, index)
+        return _streamer_by_client[tg_client]
+
+    #----- Lazily build and cache the ByteStreamer for the Userbot (None if unconfigured)
+    def _get_userbot_streamer() -> ByteStreamer:
+        global _userbot_streamer
+        if botmod.Userbot is None:
+            return None
+        if _userbot_streamer is None or _userbot_streamer.client is not botmod.Userbot:
+            _userbot_streamer = BufferedByteStreamer(botmod.Userbot, USERBOT_CLIENT_INDEX)
+        return _userbot_streamer
+
+    def warm_streamers() -> None:
+        for index, client in list(multi_clients.items()):
+            _get_streamer(client, index)
+
+    def _prefetch_for(index: int) -> tuple[int, int]:
+        return (1, 1) if index == USERBOT_CLIENT_INDEX else get_parallel_prefetch(len(_clients()) - 1)
+
+    async def gather_extra_clients(
+        clients: dict,
+        primary_index: int,
+        chat_id: int,
+        msg_id: int,
+        parallelism: int = 1,
+        *,
+        force_pool: bool = True,
+    ) -> list:
+        """Gather healthy, non-cooling pool clients for buffered multi-bot streaming & failover."""
+        if not clients or len(clients) <= 1 or primary_index == USERBOT_CLIENT_INDEX:
+            return []
+        policy = sb.get_policy()
+        if policy.enabled and force_pool:
+            max_extras = len(clients) - 1
+        elif parallelism > 1:
+            max_extras = min(len(clients) - 1, parallelism - 1)
+        else:
+            return []
+
+        cooldowns = sb.get_cooldowns()
+        other_indices = sorted(
+            (i for i in clients if i != primary_index),
+            key=lambda i: (1 if cooldowns.is_cooling(i) else 0, work_loads.get(i, 0)),
+        )
+
+        async def _get_extra_file_id(ec_idx: int):
+            ec_streamer = _get_streamer(clients[ec_idx], ec_idx)
+            try:
+                ec_fid = await ec_streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
+                return (ec_idx, ec_streamer, ec_fid)
+            except Exception as e:
+                LOGGER.warning("Extra client %s file_id fetch failed: %s", ec_idx, e)
+                return None
+
+        results = await asyncio.gather(*[_get_extra_file_id(i) for i in other_indices[:max_extras]])
+        return [r for r in results if r is not None]
+
+    #----- Run fetch(streamer) on the Userbot when it is the default streamer, else (or on failure) on the bot pool
+    async def _db_client(fetch):
+        if not _pool.get() and SettingsManager.current().default_streaming == "userbot" and (ub := _get_userbot_streamer()):
+            try:
+                return USERBOT_CLIENT_INDEX, ub, await fetch(ub)
+            except Exception as e:
+                LOGGER.warning(f"[USERBOT] Falling back to bots: {e}")
+        clients = _clients()
+        if not clients:
+            raise HTTPException(status_code=503, detail="No Telegram client available")
+        index = select_best_client(0)
+        streamer = _get_streamer(clients[index], index)
+        return index, streamer, await fetch(streamer)
 
 
 #----- Recursively convert non-JSON-native containers to serializable forms
@@ -103,122 +238,6 @@ def parse_range_header(range_header: str, file_size: int):
     if end < start:
         raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable", headers={"Content-Range": f"bytes */{file_size}"})
     return start, end
-
-
-def _clients() -> dict:
-    return _pool.get() or multi_clients
-
-
-#----- Pick the least-loaded client, preferring the target DC, round-robin on ties
-def select_best_client(target_dc: int) -> int:
-    global _rr_counter
-    clients = _clients()
-    cooldowns = sb.get_cooldowns()
-
-    def _score(idx: int) -> int:
-        cooldown_pen = 1000 if cooldowns.is_cooling(idx) else 0
-        return work_loads.get(idx, 0) + 3 * client_failures.get(idx, 0) + cooldown_pen
-
-    if target_dc > 0:
-        matching = [idx for idx, dc in client_dc_map.items() if dc == target_dc and idx in clients]
-    else:
-        matching = []
-    if not matching:
-        matching = list(clients.keys())
-    if not matching:
-        return 0
-    min_score = min(_score(i) for i in matching)
-    tied = sorted(i for i in matching if _score(i) == min_score)
-    selected = tied[_rr_counter % len(tied)]
-    _rr_counter = (_rr_counter + 1) % max(len(clients), 1)
-    return selected
-
-
-#----- Periodically decay recorded client failure counters
-async def decay_client_failures() -> None:
-    while True:
-        await asyncio.sleep(300)
-        for k in list(client_failures):
-            if client_failures.get(k, 0) > 0:
-                client_failures[k] = max(0, client_failures[k] - 1)
-
-
-#----- Parallelism/prefetch factor scaled by the number of clients
-def get_parallel_prefetch(client_count: int) -> tuple[int, int]:
-    value = min(max(math.ceil(client_count / 5), 1), 5)
-    return value, value
-
-
-#----- Reuse (or lazily create) the cached ByteStreamer for a client index
-def _get_streamer(tg_client, index: int) -> ByteStreamer:
-    if tg_client not in _streamer_by_client:
-        _streamer_by_client[tg_client] = BufferedByteStreamer(tg_client, index)
-    return _streamer_by_client[tg_client]
-
-
-def warm_streamers() -> None:
-    for index, client in list(multi_clients.items()):
-        _get_streamer(client, index)
-
-
-def _prefetch_for(index: int) -> tuple[int, int]:
-    return (1, 1) if index == USERBOT_CLIENT_INDEX else get_parallel_prefetch(len(_clients()) - 1)
-
-
-async def gather_extra_clients(
-    clients: dict,
-    primary_index: int,
-    chat_id: int,
-    msg_id: int,
-    parallelism: int = 1,
-    *,
-    force_pool: bool = True,
-) -> list:
-    """Gather healthy, non-cooling pool clients for buffered multi-bot streaming & failover."""
-    if not clients or len(clients) <= 1 or primary_index == USERBOT_CLIENT_INDEX:
-        return []
-    policy = sb.get_policy()
-    if policy.enabled and force_pool:
-        # Attach every configured pool bot so FloodWait handoff & rotation scale automatically
-        # as more bots are added; concurrency remains bounded by policy.workers / AdaptiveWindow.
-        max_extras = len(clients) - 1
-    elif parallelism > 1:
-        max_extras = min(len(clients) - 1, parallelism - 1)
-    else:
-        return []
-
-    cooldowns = sb.get_cooldowns()
-    other_indices = sorted(
-        (i for i in clients if i != primary_index),
-        key=lambda i: (1 if cooldowns.is_cooling(i) else 0, work_loads.get(i, 0)),
-    )
-
-    async def _get_extra_file_id(ec_idx: int):
-        ec_streamer = _get_streamer(clients[ec_idx], ec_idx)
-        try:
-            ec_fid = await ec_streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
-            return (ec_idx, ec_streamer, ec_fid)
-        except Exception as e:
-            LOGGER.warning("Extra client %s file_id fetch failed: %s", ec_idx, e)
-            return None
-
-    results = await asyncio.gather(*[_get_extra_file_id(i) for i in other_indices[:max_extras]])
-    return [r for r in results if r is not None]
-
-
-#----- Run fetch(streamer) on the Userbot when it is the default streamer, else (or on failure) on the bot pool
-async def _db_client(fetch):
-    if not _pool.get() and SettingsManager.current().default_streaming == "userbot" and (ub := _get_userbot_streamer()):
-        try:
-            return USERBOT_CLIENT_INDEX, ub, await fetch(ub)
-        except Exception as e:
-            LOGGER.warning(f"[USERBOT] Falling back to bots: {e}")
-    clients = _clients()
-    if not clients:
-        raise HTTPException(status_code=503, detail="No Telegram client available")
-    index = select_best_client(0)
-    streamer = _get_streamer(clients[index], index)
-    return index, streamer, await fetch(streamer)
 
 
 #----- Resolve a stream title from the TTL cache, DB, or the decoded URL name
@@ -318,11 +337,47 @@ _SUBTITLE_MIME = {
 }
 
 
+def _ensure_token_active(token_data: Optional[dict]) -> None:
+    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
+        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+
+
+async def _require_playlist_doc(token_data: Optional[dict], batch_id: str, *, missing_ls_status: int = 503) -> dict:
+    _ensure_token_active(token_data)
+    if ls is None:
+        detail = "Playlist support unavailable" if missing_ls_status == 404 else "Launcher unavailable"
+        raise HTTPException(status_code=missing_ls_status, detail=detail)
+    doc = await ls.get_playlist(batch_id)
+    if not doc or not doc.get("entries"):
+        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    return doc
+
+
+def _build_stream_meta(
+    request: Request,
+    *,
+    title: str,
+    file_name: str,
+    token: str,
+    token_data: Optional[dict],
+    **extra,
+) -> dict:
+    meta = {
+        "request_path": str(request.url.path),
+        "client_host": request.client.host if request.client else None,
+        "title": title,
+        "file_name": file_name,
+        "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
+        "token": token,
+    }
+    meta.update(extra)
+    return meta
+
+
 #----- Serve a subtitle file fully in-memory (files are small)
 @router.get("/sub/{token}/{id}/{name}")
 async def subtitle_handler(token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
-    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    _ensure_token_active(token_data)
     try:
         decoded = await decode_string(id)
         chat_id = int(f"-100{decoded['chat_id']}")
@@ -360,13 +415,7 @@ async def playlist_handler(
     route: str = "",
     token_data: dict = Depends(verify_token),
 ):
-    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
-    if ls is None:
-        raise HTTPException(status_code=404, detail="Playlist support unavailable")
-    doc = await ls.get_playlist(batch_id)
-    if not doc or not doc.get("entries"):
-        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    doc = await _require_playlist_doc(token_data, batch_id, missing_ls_status=404)
     base_url = ls.resolve_request_base_url(request, SettingsManager.current(), route_override=route)
     entries = []
     for item in doc["entries"]:
@@ -400,8 +449,7 @@ async def _single_player_launch_response(
     *,
     player: str,
 ) -> PlainResponse:
-    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    _ensure_token_active(token_data)
     try:
         await decode_string(id)
     except Exception:
@@ -475,13 +523,7 @@ async def mx_playlist_launch_handler(
     route: str = "",
     token_data: dict = Depends(verify_token),
 ):
-    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
-    if ls is None:
-        raise HTTPException(status_code=503, detail="Launcher unavailable")
-    doc = await ls.get_playlist(batch_id)
-    if not doc or not doc.get("entries"):
-        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    doc = await _require_playlist_doc(token_data, batch_id)
     base_url, lan_url, tail_url, active_route, qs = _resolve_playlist_route_ctx(request, route)
     playlist_url = f"{base_url}/dl/{token}/playlist/{batch_id}.m3u{qs}"
 
@@ -530,13 +572,7 @@ async def vlc_playlist_launch_handler(
     route: str = "",
     token_data: dict = Depends(verify_token),
 ):
-    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
-    if ls is None:
-        raise HTTPException(status_code=503, detail="Launcher unavailable")
-    doc = await ls.get_playlist(batch_id)
-    if not doc or not doc.get("entries"):
-        raise HTTPException(status_code=404, detail="Playlist not found or expired")
+    doc = await _require_playlist_doc(token_data, batch_id)
     base_url, _lan_url, _tail_url, _active_route, qs = _resolve_playlist_route_ctx(request, route)
     playlist_url = f"{base_url}/dl/{token}/playlist/{batch_id}.m3u{qs}"
     episodes_url = f"{base_url}/dl/{token}/mx-playlist/{batch_id}{qs}"
@@ -557,8 +593,7 @@ async def vlc_playlist_launch_handler(
 @router.get("/dl/{token}/{id}/{name}")
 @router.head("/dl/{token}/{id}/{name}")
 async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
-    if token_data and (token_data.get("subscription_expired") or token_data.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="Access expired or bandwidth limit reached")
+    _ensure_token_active(token_data)
     try:
         decoded = await decode_string(id)
     except Exception:
@@ -678,12 +713,35 @@ async def _try_serve_local(
     )
 
 
-#----- Stream a single Telegram file, with optional multi-client parallelism
-async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
+async def _serve_single_telegram_file(
+    request: Request,
+    chat_id: int,
+    msg_id: int,
+    token: str,
+    token_data: Optional[dict] = None,
+    stream_id_hash: Optional[str] = None,
+    *,
+    is_global: bool = False,
+):
+    """Serve a single Telegram file (local-storage fast path first, then Telegram stream)."""
     local_resp = await _try_serve_local(request, chat_id, msg_id)
     if local_resp is not None:
         return local_resp
-    index, streamer, file_id = await _db_client(lambda s: s.get_file_properties(chat_id=chat_id, message_id=msg_id))
+
+    if is_global:
+        streamer = _get_userbot_streamer()
+        if streamer is None:
+            raise HTTPException(status_code=503, detail="Global Search streaming is unavailable (no Userbot configured)")
+        LOGGER.info(f"[USERBOT] Stream request: chat={chat_id} msg={msg_id}")
+        try:
+            file_id = await streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
+        except Exception as e:
+            LOGGER.error(f"[USERBOT] File not accessible: chat={chat_id} msg={msg_id}: {e}")
+            raise HTTPException(status_code=404, detail="File not accessible via Global Search")
+        index = USERBOT_CLIENT_INDEX
+    else:
+        index, streamer, file_id = await _db_client(lambda s: s.get_file_properties(chat_id=chat_id, message_id=msg_id))
+
     file_size = file_id.file_size
     file_name, mime_type = _resolve_filename_mime(file_id)
     decoded_name = unquote(request.path_params.get("name", ""))
@@ -695,6 +753,7 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     )
     if local_resp is not None:
         return local_resp
+
     range_header = request.headers.get("Range", "")
     start, end = parse_range_header(range_header, file_size)
     req_length = end - start + 1
@@ -704,22 +763,31 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     last_part_cut = (end % chunk_size) + 1
     part_count = 0 if end < start else ((end // chunk_size) - (offset // chunk_size) + 1)
     stream_id = secrets.token_hex(8)
-    final_title = await _lookup_title(stream_id_hash, decoded_name)
-    meta = {
-        "request_path": str(request.url.path),
-        "client_host": request.client.host if request.client else None,
-        "title": final_title or file_name,
-        "file_name": file_name,
-        "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
-        "token": token,
-    }
+    if is_global:
+        meta = _build_stream_meta(
+            request,
+            title=file_name or "global-stream",
+            file_name=file_name,
+            token=token,
+            token_data=token_data,
+            global_search=True,
+        )
+    else:
+        final_title = await _lookup_title(stream_id_hash, decoded_name)
+        meta = _build_stream_meta(
+            request,
+            title=final_title or file_name,
+            file_name=file_name,
+            token=token,
+            token_data=token_data,
+        )
 
     headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)
 
-    parallelism, prefetch_count = _prefetch_for(index)
-    extra_clients_for_stream = await gather_extra_clients(
+    parallelism, prefetch_count = (1, 1) if is_global else _prefetch_for(index)
+    extra_clients_for_stream = [] if is_global else await gather_extra_clients(
         _clients(), index, chat_id, msg_id, parallelism=parallelism,
     )
 
@@ -745,11 +813,30 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 
 
-#----- Stream media reconstructed from multiple split parts
-async def virtual_media_streamer(request: Request, parts_payload: list, token: str, token_data: dict = None, stream_id_hash: str = None):
-    index, streamer, (parts, file_size) = await _db_client(lambda s: resolve_virtual_parts(parts_payload, s))
-    if not parts or file_size <= 0:
-        raise HTTPException(status_code=404, detail="Split media parts not found")
+async def _serve_virtual_telegram_file(
+    request: Request,
+    parts_payload: list,
+    token: str,
+    token_data: Optional[dict] = None,
+    stream_id_hash: Optional[str] = None,
+    *,
+    is_global: bool = False,
+):
+    """Stream media reconstructed from multiple split parts (bot pool or Userbot)."""
+    if is_global:
+        streamer = _get_userbot_streamer()
+        if streamer is None:
+            raise HTTPException(status_code=503, detail="Global Search streaming is unavailable (no Userbot connected)")
+        index = USERBOT_CLIENT_INDEX
+        parts, file_size = await resolve_virtual_parts(parts_payload, streamer, prefix_100=False)
+        if not parts or file_size <= 0:
+            raise HTTPException(status_code=404, detail="Split media parts not accessible via Global Search")
+        parallelism, prefetch_count = 1, 1
+    else:
+        index, streamer, (parts, file_size) = await _db_client(lambda s: resolve_virtual_parts(parts_payload, s))
+        if not parts or file_size <= 0:
+            raise HTTPException(status_code=404, detail="Split media parts not found")
+        parallelism, prefetch_count = _prefetch_for(index)
 
     range_header = request.headers.get("Range", "")
     start, end = parse_range_header(range_header, file_size)
@@ -760,22 +847,21 @@ async def virtual_media_streamer(request: Request, parts_payload: list, token: s
     final_title = await _lookup_title(stream_id_hash, decoded_name)
     file_name, mime_type = _resolve_filename_mime(parts[0]["file_id"])
 
-    meta = {
-        "request_path": str(request.url.path),
-        "client_host": request.client.host if request.client else None,
-        "title": final_title or file_name,
-        "file_name": file_name,
-        "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
-        "token": token,
-        "split_parts": len(parts),
-    }
+    extra_meta = {"split_parts": len(parts)}
+    if is_global:
+        extra_meta["global_search"] = True
+    meta = _build_stream_meta(
+        request,
+        title=final_title or file_name,
+        file_name=file_name,
+        token=token,
+        token_data=token_data,
+        **extra_meta,
+    )
 
-    parallelism, prefetch_count = _prefetch_for(index)
-
-    common_headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
-
+    headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
     if request.method == "HEAD":
-        return PlainResponse(status_code=status, headers=common_headers)
+        return PlainResponse(status_code=status, headers=headers)
 
     asyncio.create_task(track_usage(stream_id, token, token_data))
 
@@ -784,136 +870,35 @@ async def virtual_media_streamer(request: Request, parts_payload: list, token: s
         streamer=streamer, client_index=index, request=request, meta=meta,
         stream_id=stream_id, parallelism=parallelism, prefetch_count=prefetch_count,
     )
-    return StreamingResponse(body_gen, headers=common_headers, status_code=status, media_type=mime_type)
+    return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 
 
-_userbot_streamer: ByteStreamer = None
+#----- Stream a single Telegram file, with optional multi-client parallelism
+async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
+    return await _serve_single_telegram_file(
+        request, chat_id, msg_id, token, token_data, stream_id_hash, is_global=False,
+    )
 
 
-#----- Lazily build and cache the ByteStreamer for the Userbot (None if unconfigured)
-def _get_userbot_streamer() -> ByteStreamer:
-    global _userbot_streamer
-    if botmod.Userbot is None:
-        return None
-    if _userbot_streamer is None or _userbot_streamer.client is not botmod.Userbot:
-        _userbot_streamer = BufferedByteStreamer(botmod.Userbot, USERBOT_CLIENT_INDEX)
-    return _userbot_streamer
+#----- Stream media reconstructed from multiple split parts
+async def virtual_media_streamer(request: Request, parts_payload: list, token: str, token_data: dict = None, stream_id_hash: str = None):
+    return await _serve_virtual_telegram_file(
+        request, parts_payload, token, token_data, stream_id_hash, is_global=False,
+    )
 
 
 #----- Stream a Global Search file through the Userbot session directly
 async def global_media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
-    local_resp = await _try_serve_local(request, chat_id, msg_id)
-    if local_resp is not None:
-        return local_resp
-    streamer = _get_userbot_streamer()
-    if streamer is None:
-        raise HTTPException(status_code=503, detail="Global Search streaming is unavailable (no Userbot configured)")
-
-    LOGGER.info(f"[USERBOT] Stream request: chat={chat_id} msg={msg_id}")
-    try:
-        file_id = await streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
-    except Exception as e:
-        LOGGER.error(f"[USERBOT] File not accessible: chat={chat_id} msg={msg_id}: {e}")
-        raise HTTPException(status_code=404, detail="File not accessible via Global Search")
-
-    file_size = file_id.file_size
-    file_name, mime_type = _resolve_filename_mime(file_id)
-    local_resp = await _try_serve_local(
-        request, chat_id, msg_id,
-        unique_id=getattr(file_id, "file_unique_id", None),
-        name=file_name or unquote(request.path_params.get("name", "")),
-        size=int(file_size or 0),
+    return await _serve_single_telegram_file(
+        request, chat_id, msg_id, token, token_data, stream_id_hash, is_global=True,
     )
-    if local_resp is not None:
-        return local_resp
-    range_header = request.headers.get("Range", "")
-    start, end = parse_range_header(range_header, file_size)
-    req_length = end - start + 1
-    chunk_size = 1024 * 1024
-    offset = start - (start % chunk_size)
-    first_part_cut = start - offset
-    last_part_cut = (end % chunk_size) + 1
-    part_count = 0 if end < start else ((end // chunk_size) - (offset // chunk_size) + 1)
-    stream_id = secrets.token_hex(8)
-    meta = {
-        "request_path": str(request.url.path),
-        "client_host": request.client.host if request.client else None,
-        "title": file_name or "global-stream",
-        "file_name": file_name,
-        "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
-        "token": token,
-        "global_search": True,
-    }
-
-    headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
-
-    if request.method == "HEAD":
-        return PlainResponse(status_code=status, headers=headers)
-
-    asyncio.create_task(track_usage(stream_id, token, token_data))
-
-    body_gen = await streamer.prefetch_stream(
-        file_id=file_id,
-        client_index=USERBOT_CLIENT_INDEX,
-        offset=offset,
-        first_part_cut=first_part_cut,
-        last_part_cut=last_part_cut,
-        part_count=part_count,
-        chunk_size=chunk_size,
-        prefetch=1,
-        stream_id=stream_id,
-        meta=meta,
-        parallelism=1,
-        request=request,
-        chat_id=chat_id,
-        message_id=msg_id,
-    )
-    return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 
 
 #----- Stream a split Global Search file (multiple parts) through the Userbot session
 async def global_virtual_media_streamer(request: Request, parts_payload: list, token: str, token_data: dict = None, stream_id_hash: str = None):
-    streamer = _get_userbot_streamer()
-    if streamer is None:
-        raise HTTPException(status_code=503, detail="Global Search streaming is unavailable (no Userbot connected)")
-
-    parts, file_size = await resolve_virtual_parts(parts_payload, streamer, prefix_100=False)
-    if not parts or file_size <= 0:
-        raise HTTPException(status_code=404, detail="Split media parts not accessible via Global Search")
-
-    range_header = request.headers.get("Range", "")
-    start, end = parse_range_header(range_header, file_size)
-    req_length = end - start + 1
-    chunk_size = 1024 * 1024
-    stream_id = secrets.token_hex(8)
-    decoded_name = unquote(request.path_params.get("name", ""))
-    final_title = await _lookup_title(stream_id_hash, decoded_name)
-    file_name, mime_type = _resolve_filename_mime(parts[0]["file_id"])
-
-    meta = {
-        "request_path": str(request.url.path),
-        "client_host": request.client.host if request.client else None,
-        "title": final_title or file_name,
-        "file_name": file_name,
-        "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
-        "token": token,
-        "global_search": True,
-        "split_parts": len(parts),
-    }
-
-    headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
-
-    if request.method == "HEAD":
-        return PlainResponse(status_code=status, headers=headers)
-
-    asyncio.create_task(track_usage(stream_id, token, token_data))
-
-    body_gen = virtual_stream_generator(
-        parts=parts, start=start, end=end, chunk_size=chunk_size,
-        streamer=streamer, client_index=USERBOT_CLIENT_INDEX, request=request, meta=meta,
-        stream_id=stream_id, parallelism=1, prefetch_count=1,
+    return await _serve_virtual_telegram_file(
+        request, parts_payload, token, token_data, stream_id_hash, is_global=True,
     )
-    return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 
 
 #----- Read a byte range from the concatenated virtual parts into memory
@@ -970,15 +955,14 @@ async def _zip_media_streamer(request, parts_payload, token, token_data, stream_
     inner_name = (entry.get("name") or "").split("/")[-1] or unquote(request.path_params.get("name", "")) or "video.mkv"
     mime_type = mimetypes.guess_type(inner_name)[0] or "video/x-matroska"
 
-    meta = {
-        "request_path": str(request.url.path),
-        "client_host": request.client.host if request.client else None,
-        "title": (await _lookup_title(stream_id_hash, inner_name)) or inner_name,
-        "file_name": inner_name,
-        "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
-        "token": token,
-        "zip_parts": len(parts),
-    }
+    meta = _build_stream_meta(
+        request,
+        title=(await _lookup_title(stream_id_hash, inner_name)) or inner_name,
+        file_name=inner_name,
+        token=token,
+        token_data=token_data,
+        zip_parts=len(parts),
+    )
     headers, status = _build_stream_headers(mime_type, inner_name, req_length, range_header, start, end, inner_size)
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)

@@ -141,3 +141,41 @@ keeps `library_enabled`, `library_channels`, `library_bridge_secret`.
   `733d852564b07610019f372be492090ccdc922c5ea21a273653ade4436be920c` —
   the "Daily fix cap" input block, its `saveSettings()` payload
   field, and its `renderSettings()` restore line are removed.
+
+## Addendum — `staging-rc` (through `b530bc9` + FastAPI cleanup)
+
+- **Settings keys & defaults (`Backend/helper/settings_manager.py`)**:
+  - Added `approver_ids` (seeded from `Telegram.APPROVER_IDS`), `lan_base_url`, `lan_mode`
+    (`"tailnet"`), `local_dl_enabled` (`True`), `local_dl_dir` (`"/sdcard/Download/dl-links"`),
+    `local_dl_max_gb` (`20`), `local_dl_expire_days` (`3`).
+  - Pre-Warm keys updated to `prewarm_enabled`, `prewarm_head_mb`, `prewarm_tail_mb`.
+  - `_all_channel_ids` includes `"library_channels"` alongside `"dl_channel_id"`.
+- **Settings API (`Backend/fastapi/routes/api_routes.py`)**:
+  - `get_settings_api` masks `"admin_password"`, `"session_secret"`, and
+    `"library_bridge_secret"` via `_SECRET_SETTINGS_KEYS`; `update_settings_api` drops
+    blank secret values so existing secrets are preserved.
+  - `update_settings_api` uses `_clamp_int_fields` for Buffer (`_buffer_ranges`),
+    Pre-Warm (`_prewarm_ranges`), `dl_expire_days` `(0, 3650)`, and Local Downloads
+    (`local_storage.RANGES`), plus `local_storage.DEFAULT_LOCAL_DIR` for `local_dl_dir`.
+  - Validates `library_channels` format (`-100...`) and channel-overlap rules (allowing
+    `LIBRARY` overlap with `AUTH`/`ANIME`/`MANUAL`/`GLOBAL SEARCH`, forbidding overlap
+    with `DL`/`SKIP`/`ANNOUNCEMENT`).
+  - `_bot_served_channels` includes `dl` (`s.dl_channel_id`) and `library` (`s.library_channels`).
+  - Added live settings stats & admin control endpoints (`clear_buffer_cache_api`,
+    `clear_prewarm_api`, `clear_dl_links_api`, `detect_lan_url_api`,
+    `list_local_downloads_api`, `pin_local_download_api`, `delete_local_download_api`,
+    `clear_local_downloads_api`, `get_settings_live_stats_api`).
+- **Settings & Template UI (`Backend/fastapi/templates/settings.html`, `Backend/fastapi/routes/template_routes.py`)**:
+  - `settings_page` injects `buffer_health`, `prewarm_health`, and `local_dl_health`.
+  - `settings.html` includes `approver_ids_items` outside `sub-fields`, full-width
+    DL LAN/Route rows (`lan_base_url`, `lan_mode`, `detect-lan-btn`), Local Storage card
+    (`local_dl_enabled`, `local_dl_dir`, `local_dl_max_gb`, `local_dl_expire_days`,
+    `clear-local-dl-btn`), Library Bridge Secret generator (`generateBridgeSecret()`),
+    and live polling (`pollSettingsLiveStats()`).
+  - Refactored `settings.html` JS admin actions (`clearBufferCache`, `clearPrewarm`,
+    `clearDlLinks`, `detectLanUrl`, `pinLocalDownload`, `deleteLocalDownload`,
+    `clearLocalDownloads`) onto shared `fetchJson(...)` and `postAdminAction(...)` helpers,
+    and password/secret toggles & generators onto `toggleSecretVisibility(...)` and
+    `_fillGeneratedSecret(...)`.
+- **`Backend/helper/backup.py`**:
+  - `export_config` excludes `admin_password`, `session_secret`, and `library_bridge_secret`.

@@ -6,476 +6,96 @@ to get its link; reply with /check to run a staged pre-flight of the
 whole link path (access, link path, file properties, and a live probe
 fetch through the buffer engine).
 
-Two link modes, chosen by the `dl_channel_id` setting:
+Two link modes, chosen by the ``dl_channel_id`` setting:
 
 * Pool mode (a DL Channel is configured) — the bot copies the file
-  into that channel (a server-side copy: no download, no re-upload)
-  and the link points at the channel post, so the whole bot pool
-  streams it exactly like a library file and the Userbot session is
-  never used. Copies are deduplicated by file_unique_id (the mapping
-  lives in the tracking DB, collection `dl_link_map`). Pool mode is
-  strict: a failed copy reports why and NEVER falls back to the
-  userbot.
+  into that channel (server-side copy: no download, no re-upload) and
+  the link points at the channel post, so the bot pool streams it like a
+  library file without using the Userbot session.
 * Userbot mode (no DL Channel) — the link points at the DM message
-  through the existing "global" stream route, which serves it via the
-  Userbot session — the userbot account is a party to the DM, so it
-  can read the file — and through the streaming buffer engine.
-  Nothing is indexed and nothing is posted to any channel.
-
-Access mirrors /start: in owner-only mode only the owner gets links;
-in subscription mode any user holding a valid API token does. The link
-itself is protected by that same personal token.
-
-Setup helper: while no DL Channel is configured, forwarding a channel
-post to the bot in DM replies with that channel's id (for Settings →
-DL Channel) instead of a link. Once a DL Channel IS configured,
-forwards go back to being link requests — except a forward from the
-DL Channel itself, which links the original channel post directly
-(it is already pooled; no copy needed). Replying /dl to any forwarded
-file always issues its link.
-
-This file is a pyrofork plugin (auto-loaded from this package by the
-primary bot client). It adds no edits to any upstream file. The
-`dl_channel_id` setting field and the DL Channel's row in the Tools →
-Bot Admin Manager channel list are small seams in the integration
-patch (settings_manager.py, settings.html, api_routes.py) — plugins
-cannot register settings fields or tool rows.
-
-Two pieces of glue live here because they cannot be upstream edits:
-
-* Peer warm-up — the global streamer reads the DM through the userbot
-  session, and pyrogram raises PEER_ID_INVALID for a peer that session
-  has never cached. Before the first link is issued, the userbot
-  resolves this bot by username once, which stores the peer (with its
-  access hash) in the userbot session; the streamer's numeric-id
-  lookups then work, including after restarts.
-* Message-id resolution — bot-side and user-side message ids in a DM
-  can differ, so the payload's msg_id is resolved in the userbot's own
-  view by matching the file in its chat history (file_unique_id, then
-  name+size), never assumed equal to the bot-side id. Pool mode needs
-  neither: channel posts have one id, seen identically by every bot.
-
-The /dl menu entry is NOT registered here: upstream's
-setup_bot_commands() wipes and rewrites the bot command list at every
-startup, so the entry lives in that list (Backend/helper/pyro.py, a
-one-line seam in the integration patch). The handler is the plugin;
-the menu is upstream's to own.
+  through the global stream route via the Userbot session.
 """
 
 import asyncio
 import heapq
+import importlib.util
+import sys
 import time
 from datetime import datetime
 from html import escape
-from io import BytesIO
-from urllib.parse import quote
+from pathlib import Path
 
 from pyrogram import Client, enums, filters
 from pyrogram.types import Message
 
 import Backend.pyrofork.bot as botmod
-from Backend import db
-from Backend.config import Telegram
 from Backend.helper.encrypt import encode_string
 from Backend.helper.settings_manager import SettingsManager
 from Backend.logger import LOGGER
 
 
-#----- Media helpers (pure, unit-tested)
-def media_of(message):
-    """(file_name, file_size) for a document/video message, else None."""
-    media = getattr(message, "document", None) or getattr(message, "video", None)
-    if media is None:
-        return None
-    name = getattr(media, "file_name", None) or f"file_{message.id}"
-    return name, int(getattr(media, "file_size", 0) or 0)
+if "Backend.pyrofork.plugins._dl_common" in sys.modules:
+    _c = sys.modules["Backend.pyrofork.plugins._dl_common"]
+elif hasattr(sys.modules.get("Backend.pyrofork.plugins"), "__path__"):
+    from Backend.pyrofork.plugins import _dl_common as _c
+else:
+    _c = sys.modules.get("_dl_common_standalone")
+    if _c is None:
+        _spec = importlib.util.spec_from_file_location(
+            "_dl_common_standalone", Path(__file__).resolve().with_name("_dl_common.py")
+        )
+        _c = importlib.util.module_from_spec(_spec)
+        sys.modules["_dl_common_standalone"] = _c
+        _spec.loader.exec_module(_c)
+_c.register_dl_link_module(sys.modules[__name__])
 
+#----- Re-exported pure helpers, token/dedupe/pool seams (preserved for tests & callers)
+media_of = _c.media_of
+media_unique_id = _c.media_unique_id
+link_payload = _c.link_payload
+pool_payload = _c.pool_payload
+build_link = _c.build_link
+human_size = _c.human_size
+resolve_token = _c.resolve_token
 
-def link_payload(bot_id: int, msg_id: int) -> dict:
-    """Encoded /dl payload: the DM message, via the global (userbot) route.
+_dl_channel_id = _c.dl_channel_id
+_forward_channel = _c.forward_channel
+_require_token = _c.require_token
+_format_links_block = _c.format_links_html
+_format_single_reply = _c.format_single_reply
+_format_pool_reply = _c.format_pool_reply
+_chunk_blocks = _c.chunk_blocks
+_copy_error_hint = _c.copy_error_hint
+_pool_copy_error_reply = _c.pool_copy_error_reply
+_warm_userbot_peer = _c.warm_userbot_peer
+_scan_userbot_view = _c.scan_userbot_view
+_resolve_userbot_msg_id = _c.resolve_userbot_msg_id
+_dedupe_coll = _c.dedupe_coll
+_dedupe_get = _c.dedupe_get
+_dedupe_put = _c.dedupe_put
+_pool_copy = _c.pool_copy
 
-    chat_id is the bot's own user id: from the userbot account's point of
-    view, its private chat with this bot is addressed by the bot's id.
-    msg_id must be the id in the USERBOT's view of the chat — in bot DMs
-    the two sides' message numbering can differ, so send_link resolves
-    it by matching the file (see _resolve_userbot_msg_id).
-    """
-    return {"chat_id": int(bot_id), "msg_id": int(msg_id), "global": True}
-
-
-def media_unique_id(message):
-    """The file_unique_id of a document/video message, else None."""
-    media = getattr(message, "document", None) or getattr(message, "video", None)
-    return getattr(media, "file_unique_id", None) if media is not None else None
-
-
-def pool_payload(channel_id: int, msg_id: int) -> dict:
-    """Encoded /dl payload for a file pooled in the DL channel.
-
-    The /dl route's non-global branch rebuilds the full channel id as
-    -100<chat_id>, so the payload carries the id without that prefix —
-    the same convention library (database) links use.
-    """
-    raw = str(int(channel_id))
-    if raw.startswith("-100"):
-        raw = raw[4:]
-    return {"chat_id": int(raw), "msg_id": int(msg_id)}
-
-
-def _dl_channel_id():
-    """The configured DL channel id (settings key dl_channel_id), or None.
-
-    The Settings property already returns int|None; stay defensive so
-    older snapshots or raw strings also parse.
-    """
-    raw = getattr(SettingsManager.current(), "dl_channel_id", None)
-    if raw is None:
-        return None
-    if isinstance(raw, int):
-        return raw or None
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
-
-
-def _forward_channel(message):
-    """(chat_id, origin_msg_id, title) when `message` was forwarded from
-    a channel, else None. Handles both the pyrofork forward_origin
-    object and the legacy forward_from_chat fields."""
-    origin = getattr(message, "forward_origin", None)
-    chat = getattr(origin, "chat", None) or getattr(message, "forward_from_chat", None)
-    if chat is None or getattr(chat, "id", None) is None:
-        return None
-    ctype = getattr(chat, "type", None)
-    channel_type = getattr(getattr(enums, "ChatType", None), "CHANNEL", None)
-    if channel_type is not None:
-        is_channel = ctype == channel_type
-    else:
-        is_channel = str(getattr(ctype, "value", ctype)) == "channel"
-    if not is_channel:
-        return None
-    origin_msg_id = getattr(origin, "message_id", None) or getattr(
-        message, "forward_from_message_id", None)
-    return int(chat.id), origin_msg_id, getattr(chat, "title", None)
-
-
-def build_link(base_url: str, token: str, encoded: str, name: str) -> str:
-    return f"{base_url}/dl/{token}/{encoded}/{quote(str(name), safe='')}"
-
-
-def _stream_bases(*, force_lan: bool = False):
-    settings = SettingsManager.current()
-    try:
-        from Backend.helper.local_storage import resolve_stream_bases
-        return resolve_stream_bases(settings, force_lan=force_lan)
-    except Exception:
-        tail = str(getattr(settings, "base_url", "") or "").rstrip("/")
-        lan = str(getattr(settings, "lan_base_url", "") or "").rstrip("/")
-        mode = str(getattr(settings, "lan_mode", "tailnet") or "tailnet").lower()
-        if (force_lan or mode == "lan") and lan:
-            return [("LAN", lan)]
-        if mode == "both" and lan and lan != tail:
-            return [("LAN", lan), ("Tailnet", tail)] if tail else [("LAN", lan)]
-        return [("", tail)]
-
-
-def _links_for(token: str, encoded: str, name: str, *, force_lan: bool = False) -> list[tuple[str, str]]:
-    bases = _stream_bases(force_lan=force_lan)
-    non_empty = [(lbl, base) for lbl, base in bases if base]
-    chosen = non_empty or bases
-    return [(lbl, build_link(base, token, encoded, name)) for lbl, base in chosen]
-
-
-def _format_links_block(links: list[tuple[str, str]]) -> str:
-    if len(links) == 1 and not links[0][0]:
-        return f"<code>{links[0][1]}</code>"
-    return "\n".join(
-        f"{('<b>' + escape(lbl) + '</b>: ') if lbl else ''}<code>{url}</code>"
-        for lbl, url in links
-    )
-
-
-def human_size(num: int) -> str:
-    size = float(num)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
-            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
-        size /= 1024
-    return f"{size:.1f} TB"
-
-
-def _user_identity(message: Message) -> tuple[int, str]:
-    user = getattr(message, "from_user", None)
-    user_id = user.id if user else message.chat.id
-    user_name = (
-        (user.first_name or user.username or f"User {user_id}")
-        if user else f"User {user_id}"
-    )
-    return user_id, user_name
-
-
-async def _require_token(message: Message):
-    user_id, user_name = _user_identity(message)
-    return await resolve_token(user_id, user_name)
-
-
-def _pool_bot_count() -> int:
-    return max(1, len(getattr(botmod, "multi_clients", None) or {}))
-
-
-def _format_single_reply(name: str, size: int, link, footer_note: str) -> str:
-    links_html = _format_links_block(link) if isinstance(link, list) else f"<code>{link}</code>"
-    return (
-        f"<blockquote expandable>📄 <b>{escape(name)}</b> · <b>{human_size(size)}</b>\n\n"
-        f"{links_html}</blockquote>\n\n"
-        f"<i>{footer_note}</i>"
-    )
-
-
-def _format_pool_reply(name: str, size: int, link, already_pooled: bool) -> str:
-    bots = _pool_bot_count()
-    verb = "Already in" if already_pooled else "Copied to"
-    note = f"{verb} DL Channel · bot pool ({bots} bot{'s' if bots != 1 else ''}, userbot not used)"
-    return _format_single_reply(name, size, link, note)
-
-
-def _pool_copy_error_reply(exc: Exception) -> str:
-    return (
-        "⚠️ <b>Couldn't pool this file</b>\n\n"
-        f"{escape(_copy_error_hint(exc))}\n\n"
-        "Your Userbot was <b>not</b> used — pool mode never falls back to it."
-    )
-
-
-#----- Token resolution: the same gate /start uses
-async def resolve_token(user_id: int, user_name: str):
-    """The user's personal API token, or None when they may not have one."""
-    settings = SettingsManager.current()
-    if not settings.subscription:
-        # Owner-only mode: a personal token for the owner and for
-        # configured approvers (the owner's other accounts, 2026-11-30).
-        if user_id != Telegram.OWNER_ID and user_id not in (settings.approver_ids or []):
-            return None
-        doc = await db.add_api_token(name=user_name, user_id=user_id)
-        return doc["token"] if doc else None
-    doc = await db.get_api_token_by_user(user_id)
-    if doc:
-        return doc["token"]
-    if user_id == Telegram.OWNER_ID:
-        doc = await db.add_api_token(name=user_name, user_id=user_id)
-        return doc["token"] if doc else None
-    return None
-
-
-#----- Runtime glue: userbot peer warm-up
 _peer_warmed = False
 
 
-async def _warm_userbot_peer(client: Client) -> None:
-    """Let the userbot 'meet' this bot so the global streamer can read DMs.
-
-    Once per process; best-effort — link issuing proceeds either way.
-    """
-    global _peer_warmed
-    if _peer_warmed:
-        return
-    _peer_warmed = True
-    userbot = getattr(botmod, "Userbot", None)
-    username = getattr(getattr(client, "me", None), "username", None)
-    if userbot is None or not username:
-        return
-    for method in ("get_chat", "get_users"):
-        try:
-            await getattr(userbot, method)(username)
-            return
-        except Exception:
-            continue
-
-
-async def _scan_userbot_view(bot_id: int, target: Message):
-    """The id of `target`'s file in the userbot's view of the DM, or None.
-
-    Bot-side and user-side message ids in a DM can differ (observed live:
-    the bot's msg 11 was the userbot's msg 21832). So scan the userbot's
-    recent history of this chat and match the file itself —
-    file_unique_id first, then name+size.
-    """
-    userbot = getattr(botmod, "Userbot", None)
-    if userbot is None:
-        return None
-    unique = media_unique_id(target)
-    media = media_of(target)
-    fallback = None
-    try:
-        async for m in userbot.get_chat_history(bot_id, limit=100):
-            if unique is not None and media_unique_id(m) == unique:
-                return m.id
-            if fallback is None and media is not None and media_of(m) == media:
-                fallback = m.id
-    except Exception:
-        return None
-    return fallback
-
-
-async def _resolve_userbot_msg_id(bot_id: int, target: Message) -> int:
-    """_scan_userbot_view with the bot-side id as the last-resort fallback
-    (e.g. a file older than the scan window)."""
-    found = await _scan_userbot_view(bot_id, target)
-    return found if found is not None else target.id
-
-
-#----- Pool mode: dedupe store (tracking DB, best-effort)
-def _dedupe_coll():
-    try:
-        tracking = (getattr(db, "dbs", None) or {}).get("tracking")
-        return tracking["dl_link_map"] if tracking is not None else None
-    except Exception:
-        return None
-
-
-async def _dedupe_get(unique_id):
-    """The stored DL-channel post for this file_unique_id, or None."""
-    coll = _dedupe_coll()
-    if coll is None or not unique_id:
-        return None
-    try:
-        return await coll.find_one({"_id": unique_id})
-    except Exception:
-        return None
-
-
-async def _dedupe_put(unique_id, msg_id, name=None, size=None) -> None:
-    """Record a pooled file in the DL Index (dl_link_map).
-
-    Documents carry the index metadata (name, size, pooled_at,
-    pinned); pooled_at/pinned are set on insert only, so re-linking
-    or backfilling a file never resets its age or pin.
-    """
-    coll = _dedupe_coll()
-    if coll is None or not unique_id:
-        return
-    try:
-        fields = {"msg_id": int(msg_id), "ts": time.time()}
-        if name is not None:
-            fields["name"] = name
-        if size is not None:
-            fields["size"] = int(size)
-        await coll.update_one(
-            {"_id": unique_id},
-            {"$set": fields,
-             "$setOnInsert": {"pooled_at": time.time(), "pinned": False}},
-            upsert=True,
-        )
-    except Exception:
-        pass  # dedupe is an optimisation; a miss just copies again
-
-
-async def _pool_copy(client: Client, target: Message, dl_id: int):
-    """(channel_msg_id, already_pooled) — copy `target` into the DL channel.
-
-    The primary bot performs the copy: it received the DM and is an
-    admin in the DL channel. Telegram duplicates the media server-side —
-    no download, no re-upload, no userbot involvement.
-    """
-    unique = media_unique_id(target)
-    doc = await _dedupe_get(unique)
-    media = media_of(target)
-    if doc is not None:
-        # Lazy backfill: entries pooled before the index metadata
-        # existed gain their name/size the next time they are touched.
-        if media and (not doc.get("name") or not doc.get("size")):
-            await _dedupe_put(unique, int(doc["msg_id"]), media[0], media[1])
-        return int(doc["msg_id"]), True
-    copied = await client.copy_message(
-        chat_id=dl_id, from_chat_id=target.chat.id, message_id=target.id
-    )
-    if media:
-        await _dedupe_put(unique, copied.id, media[0], media[1])
-    else:
-        await _dedupe_put(unique, copied.id)
-    return int(copied.id), False
-
-
-def _copy_error_hint(exc: Exception) -> str:
-    up = str(exc).upper()
-    if "ADMIN" in up or "RIGHTS" in up or "CHAT_WRITE_FORBIDDEN" in up:
-        return ("the bot is not an admin in the DL Channel. Open Tools → "
-                "Bot Admin Manager in the web UI, apply, then try again.")
-    if "CHANNEL_PRIVATE" in up or "CHANNEL_INVALID" in up or "PEER_ID_INVALID" in up:
-        return ("the bot cannot access the DL Channel. Check the channel ID in "
-                "Settings and that the bot was added to the channel.")
-    return f"{type(exc).__name__}: {exc}"
-
-
-def _caption_of(msg: Message | None) -> str:
-    """Extract collapsed single-line caption text from a Telegram media message."""
-    raw = str(getattr(msg, "caption", None) or "")
-    return " ".join(raw.split())[:240]
-
-
-def _natural_sort_key(name: str, msg_id: int = 0, caption: str = ""):
-    try:
-        from Backend.helper.local_storage import natural_sort_key
-        return natural_sort_key(name, msg_id, caption)
-    except Exception:
-        return (1, 0, int(msg_id or 0), 0, str(name or "").lower())
-
-
-def _chunk_blocks(header: str, blocks: list[str], footer: str = "", max_chars: int = 3500) -> list[str]:
-    """Split link blocks into <=3500-char messages so large batches never hit Telegram's 4096 limit."""
-    out = []
-    cur = []
-    cur_len = len(header) + len(footer) + 32
-    for blk in blocks:
-        add_len = len(blk) + 2
-        if cur and cur_len + add_len > max_chars:
-            out.append("\n\n".join(cur))
-            cur = [blk]
-            cur_len = len(blk) + 32
-        else:
-            cur.append(blk)
-            cur_len += add_len
-    if cur:
-        out.append("\n\n".join(cur))
-    if not out:
-        return [header + footer]
-    if len(out) == 1:
-        body = f"<blockquote expandable>{out[0]}</blockquote>" if len(blocks) >= 2 else out[0]
-        return [f"{header}\n\n{body}{footer}"]
-    res = []
-    for idx, chunk in enumerate(out):
-        head = f"{header} ({idx + 1}/{len(out)})\n\n" if idx == 0 else f"🔗 <b>Batch cont. ({idx + 1}/{len(out)})</b>\n\n"
-        tail = footer if idx == len(out) - 1 else ""
-        body = f"<blockquote expandable>{chunk}</blockquote>" if len(blocks) >= 2 else chunk
-        res.append(f"{head}{body}{tail}")
-    return res
-
-
-def _single_markup(chat_id: int, msg_id: int, route: str = "", *, saved: bool = False, warmed: bool = False, token: str = "", encoded: str = "", name: str = ""):
-    try:
-        from Backend.pyrofork.plugins.local_download_hooks import build_single_dl_markup
-        return build_single_dl_markup(
-            chat_id, msg_id, saved=saved, warmed=warmed, active_route=route,
-            token=token, encoded=encoded, name=name,
-        )
-    except Exception:
-        return None
-
-
 async def _single_markup_async(
-    chat_id: int, msg_id: int, route: str = "", *,
-    token: str = "", encoded: str = "", name: str = "",
-    size: int = 0, unique_id=None,
+    chat_id: int,
+    msg_id: int,
+    route: str = "",
+    *,
+    token: str = "",
+    encoded: str = "",
+    name: str = "",
+    size: int = 0,
+    unique_id=None,
 ):
     is_saved = False
     is_warmed = False
     try:
         from Backend.helper import local_storage as ls
-        if await ls.find_ready_any(chat_id=chat_id, msg_id=msg_id, unique_id=unique_id, name=name, size=size) is not None:
+        if await ls.find_ready_any(
+            chat_id=chat_id, msg_id=msg_id, unique_id=unique_id, name=name, size=size
+        ) is not None:
             is_saved = True
     except Exception:
         pass
@@ -487,53 +107,10 @@ async def _single_markup_async(
                 is_warmed = True
         except Exception:
             pass
-    return _single_markup(
-        chat_id, msg_id, route=route, saved=is_saved, warmed=is_warmed,
+    return _c.build_single_dl_markup(
+        chat_id, msg_id, saved=is_saved, warmed=is_warmed, active_route=route,
         token=token, encoded=encoded, name=name,
     )
-
-
-def _batch_markup(batch_id: str, route: str = "", *, saved: bool = False, token: str = ""):
-    try:
-        from Backend.pyrofork.plugins.local_download_hooks import build_batch_dl_markup
-        return build_batch_dl_markup(batch_id, saved=saved, active_route=route, token=token)
-    except Exception:
-        return None
-
-
-async def _reply_with_safe_markup(msg: Message, text: str, markup=None):
-    kw = {"quote": True, "parse_mode": enums.ParseMode.HTML, "disable_web_page_preview": True}
-    if markup is not None:
-        kw["reply_markup"] = markup
-    try:
-        return await msg.reply_text(text, **kw)
-    except Exception as exc:
-        if markup is not None and "BUTTON_URL_INVALID" in str(exc):
-            try:
-                from Backend.pyrofork.plugins.local_download_hooks import _strip_url_buttons
-                stripped = _strip_url_buttons(markup)
-                if stripped is not None:
-                    kw["reply_markup"] = stripped
-                else:
-                    kw.pop("reply_markup", None)
-                return await msg.reply_text(text, **kw)
-            except Exception:
-                pass
-        raise
-
-
-async def _get_album_targets(client: Client, target: Message) -> list[Message]:
-    """Expand a grouped album bubble via get_media_group, falling back cleanly to [target]."""
-    if getattr(target, "media_group_id", None) and hasattr(client, "get_media_group"):
-        try:
-            grp = await client.get_media_group(target.chat.id, target.id)
-            media_msgs = [m for m in (grp or []) if media_of(m) is not None]
-            if media_msgs:
-                media_msgs.sort(key=lambda m: _natural_sort_key((media_of(m) or ("",))[0], getattr(m, "id", 0), _caption_of(m)))
-                return media_msgs
-        except Exception:
-            pass
-    return [target]
 
 
 async def _send_batch_summary(
@@ -547,7 +124,7 @@ async def _send_batch_summary(
     """Render and send chunked batch links + hosted Episodes launcher button."""
     entries_sorted = sorted(
         entries,
-        key=lambda e: _natural_sort_key(e.get("name", ""), e.get("src_msg_id", 0), e.get("caption", "")),
+        key=lambda e: _c.natural_sort_key(e.get("name", ""), e.get("src_msg_id", 0), e.get("caption", "")),
     )
     blocks = []
     playlist_items = []
@@ -555,10 +132,9 @@ async def _send_batch_summary(
         if e.get("error"):
             blocks.append(f"⚠️ <b>{escape(e['name'])}</b> — {escape(e['error'])}")
             continue
-        links = e["links"]
         blocks.append(
             f"📄 <b>{escape(e['name'])}</b> ({human_size(e['size'])})"
-            f"{' · already pooled' if e.get('pooled') else ''}\n{_format_links_block(links)}"
+            f"{' · already pooled' if e.get('pooled') else ''}\n{_c.format_links_html(e['links'])}"
         )
         playlist_items.append({
             "name": e["name"],
@@ -583,7 +159,7 @@ async def _send_batch_summary(
 
     header = f"🔗 <b>Batch · {len(playlist_items)} links</b>"
     footer = f"\n\n<i>{mode_note}</i>"
-    messages = _chunk_blocks(header, blocks, footer)
+    messages = _c.chunk_blocks(header, blocks, footer)
     active_route = "lan" if force_lan else ""
     all_saved = False
     if batch_id and playlist_items:
@@ -601,11 +177,15 @@ async def _send_batch_summary(
             ])
         except Exception:
             all_saved = False
-    markup = _batch_markup(batch_id, route=active_route, saved=all_saved, token=token) if batch_id else None
+    markup = _c.build_batch_dl_markup(
+        batch_id, saved=all_saved, active_route=active_route, token=token
+    ) if batch_id else None
     sent_ids = []
     for idx, text in enumerate(messages):
         try:
-            sent = await _reply_with_safe_markup(anchor, text, markup=(markup if idx == len(messages) - 1 else None))
+            sent = await _c.reply_with_safe_markup(
+                anchor, text, markup=(markup if idx == len(messages) - 1 else None)
+            )
             mid = getattr(sent, "id", None)
             if mid:
                 sent_ids.append(int(mid))
@@ -619,37 +199,47 @@ async def _send_batch_summary(
             pass
 
 
-async def _pool_and_link(client: Client, target: Message, token: str,
-                         dl_id: int, *, force_lan: bool = False):
-    """Pool `target` and build its link(s) -> {name, caption, size, encoded, chat_id, msg_id, file_unique_id, link, links, pooled}.
-
-    Raises whatever the copy raised (callers format the failure);
-    returns None when the target carries no media.
-    """
-    media = media_of(target)
-    if media is None:
+async def _resolve_auto_entry(
+    client: Client,
+    target: Message,
+    token: str,
+    dl_id,
+    *,
+    force_lan: bool = False,
+    check_dl_forward: bool = True,
+):
+    """Build normalized batch entry for Pool copy, DL-Channel forward, or Userbot mode."""
+    info = await _c.resolve_media_target(
+        client, target, dl_id=dl_id, check_dl_forward=check_dl_forward, encode_payload=True,
+    )
+    if info is None:
         return None
-    name, size = media
-    msg_id, pooled = await _pool_copy(client, target, dl_id)
-    encoded = await encode_string(pool_payload(dl_id, msg_id))
-    links = _links_for(token, encoded, name, force_lan=force_lan)
+    links = _c.links_for_route(token, info["encoded"], info["name"], force_lan=force_lan)
     return {
-        "name": name,
-        "caption": _caption_of(target),
-        "size": size,
-        "encoded": encoded,
-        "chat_id": int(dl_id),
-        "msg_id": int(msg_id),
-        "src_msg_id": getattr(target, "id", 0),
-        "file_unique_id": media_unique_id(target),
+        "name": info["name"],
+        "caption": info["caption"],
+        "size": info["size"],
+        "encoded": info["encoded"],
+        "chat_id": info["chat_id"],
+        "msg_id": info["msg_id"],
+        "src_msg_id": info["src_msg_id"],
+        "file_unique_id": info["unique_id"],
         "link": links[0][1],
         "links": links,
-        "pooled": pooled,
+        "pooled": info["pooled"],
     }
 
 
-async def _send_pool_link(client: Client, message: Message, target: Message,
-                          token: str, dl_id: int, *, force_lan: bool = False) -> None:
+async def _pool_and_link(client: Client, target: Message, token: str, dl_id: int, *, force_lan: bool = False):
+    return await _resolve_auto_entry(
+        client, target, token, dl_id, force_lan=force_lan, check_dl_forward=False
+    )
+
+
+async def _send_pool_link(
+    client: Client, message: Message, target: Message,
+    token: str, dl_id: int, *, force_lan: bool = False,
+) -> None:
     """Pool-mode link: copy into the DL channel, link the channel post."""
     if media_of(target) is None:
         return
@@ -657,7 +247,7 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
         info = await _pool_and_link(client, target, token, dl_id, force_lan=force_lan)
     except Exception as e:
         await message.reply_text(
-            _pool_copy_error_reply(e),
+            _c.pool_copy_error_reply(e),
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
@@ -668,18 +258,14 @@ async def _send_pool_link(client: Client, message: Message, target: Message,
         token=token, encoded=info["encoded"], name=info["name"],
         size=info["size"], unique_id=info.get("file_unique_id"),
     )
-    await _reply_with_safe_markup(
+    await _c.reply_with_safe_markup(
         message,
-        _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"]),
+        _c.format_pool_reply(info["name"], info["size"], info["links"], info["pooled"]),
         markup=markup,
     )
 
 
 #----- Batch pooling (pool mode auto-link)
-# Wait briefly (BATCH_DETECT_S) before sending a standalone single-file reply so
-# multi-file drops/forwards never emit a redundant single-file link before the
-# combined batch summary. If another file arrives later inside BATCH_QUIET_S,
-# any temporary single reply is automatically deleted when the batch flushes.
 BATCH_DETECT_S = 1.2
 BATCH_QUIET_S = 4.5
 _batch_windows: dict = {}
@@ -695,44 +281,44 @@ def build_m3u(entries) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def _resolve_auto_entry(
-    client: Client, target: Message, token: str, dl_id, *, force_lan: bool = False,
-):
-    """Build normalized batch entry for Pool copy, DL-Channel forward, or Userbot mode."""
-    media = media_of(target)
-    if media is None:
-        return None
-    name, size = media
-    caption = _caption_of(target)
-    fwd = _forward_channel(target)
-    if dl_id is not None and fwd is not None and int(fwd[0]) == int(dl_id) and fwd[1]:
-        origin_msg_id = int(fwd[1])
-        await _dedupe_put(media_unique_id(target), origin_msg_id, name, size)
-        encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
-        links = _links_for(token, encoded, name, force_lan=force_lan)
-        return {
-            "name": name, "caption": caption, "size": size, "encoded": encoded,
-            "chat_id": int(dl_id), "msg_id": origin_msg_id,
-            "src_msg_id": getattr(target, "id", 0),
-            "file_unique_id": media_unique_id(target),
-            "link": links[0][1], "links": links, "pooled": True,
-        }
+def _batch_mode_note(dl_id) -> str:
     if dl_id is not None:
-        return await _pool_and_link(client, target, token, dl_id, force_lan=force_lan)
-    if botmod.Userbot is None:
-        raise RuntimeError("No Userbot or DL Channel configured")
-    await _warm_userbot_peer(client)
-    bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
-    msg_id = await _resolve_userbot_msg_id(bot_id, target)
-    encoded = await encode_string(link_payload(bot_id, msg_id))
-    links = _links_for(token, encoded, name, force_lan=force_lan)
-    return {
-        "name": name, "caption": caption, "size": size, "encoded": encoded,
-        "chat_id": int(bot_id), "msg_id": int(msg_id),
-        "src_msg_id": getattr(target, "id", 0),
-        "file_unique_id": media_unique_id(target),
-        "link": links[0][1], "links": links, "pooled": False,
-    }
+        return "DL Channel · bot pool, userbot not used · keep links private"
+    return "Userbot stream · keep links private"
+
+
+async def _resolve_batch_entries(
+    client: Client,
+    targets: list[Message],
+    token: str,
+    dl_id,
+    *,
+    force_lan: bool = False,
+    on_step=None,
+) -> list[dict]:
+    entries = []
+    for idx, target in enumerate(targets, 1):
+        media = media_of(target)
+        if media is None:
+            continue
+        name, size = media
+        try:
+            info = await _resolve_auto_entry(
+                client, target, token, dl_id, force_lan=force_lan
+            )
+            if info:
+                entries.append(info)
+        except Exception as e:
+            entries.append({
+                "name": name,
+                "caption": _c.caption_of(target),
+                "size": size,
+                "src_msg_id": getattr(target, "id", 0),
+                "error": _c.copy_error_hint(e) if dl_id is not None else str(e),
+            })
+        if on_step is not None:
+            await on_step(idx, len(entries))
+    return entries
 
 
 async def _safe_delete_msg(msg) -> None:
@@ -745,11 +331,11 @@ async def _safe_delete_msg(msg) -> None:
 
 async def _pool_auto(client: Client, message: Message, dl_id) -> None:
     """Auto-link entry: clean single reply, or suppressed single + debounced batch for bursts."""
-    user_id, user_name = _user_identity(message)
-    token = await resolve_token(user_id, user_name)
+    token = await _require_token(message)
     if token is None:
-        return  # not authorised: stay silent, exactly like /start does
+        return
 
+    user_id, _user_name = _c.user_identity(message)
     window = _batch_windows.get(user_id)
     if window is not None:
         window["held"].append(message)
@@ -787,7 +373,9 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
         "status_msg": None,
         "status_started": False,
         "flushed": False,
-        "client": client, "token": token, "dl_id": dl_id,
+        "client": client,
+        "token": token,
+        "dl_id": dl_id,
         "task": None,
     }
     _batch_windows[user_id] = window
@@ -802,7 +390,7 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
             if task is None or task.done():
                 window["task"] = asyncio.create_task(_batch_timer(user_id))
         await message.reply_text(
-            _pool_copy_error_reply(e) if dl_id is not None else f"⚠️ {escape(str(e))}",
+            _c.pool_copy_error_reply(e) if dl_id is not None else f"⚠️ {escape(str(e))}",
             quote=True,
             parse_mode=enums.ParseMode.HTML,
         )
@@ -827,12 +415,12 @@ async def _pool_auto(client: Client, message: Message, dl_id) -> None:
         size=info["size"], unique_id=info.get("file_unique_id"),
     )
     if dl_id is not None:
-        reply_body = _format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
+        reply_body = _c.format_pool_reply(info["name"], info["size"], info["links"], info["pooled"])
     else:
-        reply_body = _format_single_reply(
+        reply_body = _c.format_single_reply(
             info["name"], info["size"], info["links"], "Userbot stream · keep link private",
         )
-    sent_msg = await _reply_with_safe_markup(message, reply_body, markup=markup)
+    sent_msg = await _c.reply_with_safe_markup(message, reply_body, markup=markup)
     if window.get("held") or window.get("flushed"):
         await _safe_delete_msg(sent_msg)
     else:
@@ -861,115 +449,88 @@ async def _flush_batch(user_id: int) -> None:
     if not window["held"]:
         return
     client, token, dl_id = window["client"], window["token"], window["dl_id"]
-    entries = list(window["sent"])
+    sent_entries = list(window["sent"])
     held = list(window["held"])
     status_msg = window.get("status_msg")
-    total_all = len(entries) + len(held)
+    total_all = len(sent_entries) + len(held)
     step = max(3, len(held) // 4) if held else 1
-    for idx, target in enumerate(held, 1):
-        media = media_of(target)
-        if media is None:
-            continue
-        name, size = media
-        try:
-            info = await _resolve_auto_entry(client, target, token, dl_id)
-            if info:
-                entries.append(info)
-        except Exception as e:
-            entries.append({
-                "name": name, "caption": _caption_of(target), "size": size,
-                "src_msg_id": getattr(target, "id", 0),
-                "error": _copy_error_hint(e) if dl_id is not None else str(e),
-            })
-        if status_msg is not None and hasattr(status_msg, "edit_text") and len(held) >= 4 and (idx % step == 0 or idx == len(held)):
+
+    async def _on_step(idx: int, resolved_count: int) -> None:
+        if (
+            status_msg is not None
+            and hasattr(status_msg, "edit_text")
+            and len(held) >= 4
+            and (idx % step == 0 or idx == len(held))
+        ):
             try:
                 await status_msg.edit_text(
-                    f"⏳ <b>Pooling batch…</b> {len(entries)}/{total_all}",
+                    f"⏳ <b>Pooling batch…</b> {len(sent_entries) + resolved_count}/{total_all}",
                     parse_mode=enums.ParseMode.HTML,
                 )
             except Exception:
                 pass
+
+    held_entries = await _resolve_batch_entries(client, held, token, dl_id, on_step=_on_step)
+    entries = sent_entries + held_entries
     if not entries:
         await _safe_delete_msg(status_msg)
         return
     anchor = window.get("first_msg") or held[0]
-    mode_note = (
-        "DL Channel · bot pool, userbot not used · keep links private"
-        if dl_id is not None else "Userbot stream · keep links private"
-    )
-    await _send_batch_summary(anchor, token, entries, mode_note)
+    await _send_batch_summary(anchor, token, entries, _batch_mode_note(dl_id))
     await _safe_delete_msg(status_msg)
     await _safe_delete_msg(window.get("first_reply"))
 
 
-async def send_link(client: Client, message: Message, target: Message,
-                    *, force_lan: bool = False) -> None:
-    """Reply to `message` with the /dl link(s) for `target` (single or whole media group)."""
+async def send_link(
+    client: Client,
+    message: Message,
+    target: Message,
+    *,
+    force_lan: bool = False,
+) -> None:
+    """Reply to ``message`` with the /dl link(s) for ``target`` (single or whole media group)."""
     token = await _require_token(message)
     if token is None:
-        return  # not authorised: stay silent, exactly like /start does
+        return
 
-    targets = await _get_album_targets(client, target)
+    targets = await _c.get_album_targets(client, target)
     dl_id = _dl_channel_id()
 
     if len(targets) > 1:
-        entries = []
-        for t in targets:
-            media = media_of(t)
-            if media is None:
-                continue
-            name, size = media
-            try:
-                info = await _resolve_auto_entry(client, t, token, dl_id, force_lan=force_lan)
-                if info:
-                    entries.append(info)
-            except Exception as e:
-                entries.append({
-                    "name": name, "caption": _caption_of(t), "size": size, "src_msg_id": getattr(t, "id", 0),
-                    "error": _copy_error_hint(e) if dl_id is not None else str(e),
-                })
-        mode_note = (
-            "DL Channel · bot pool, userbot not used · keep links private"
-            if dl_id is not None else "Userbot stream · keep links private"
+        entries = await _resolve_batch_entries(
+            client, targets, token, dl_id, force_lan=force_lan
         )
-        await _send_batch_summary(message, token, entries, mode_note, force_lan=force_lan)
+        await _send_batch_summary(
+            message, token, entries, _batch_mode_note(dl_id), force_lan=force_lan
+        )
         return
 
     if dl_id is not None:
         await _send_pool_link(client, message, target, token, dl_id, force_lan=force_lan)
         return
 
-    if botmod.Userbot is None:
+    try:
+        info = await _resolve_auto_entry(
+            client, target, token, None, force_lan=force_lan, check_dl_forward=False
+        )
+    except _c.UserbotUnavailableError:
         await message.reply_text(
             "⚠️ Link streaming is unavailable: no Userbot is configured on this server.",
             quote=True,
         )
         return
-
-    await _warm_userbot_peer(client)
-
-    media = media_of(target)
-    if media is None:
+    if info is None:
         return
-    name, size = media
 
-    bot_id = client.me.id if getattr(client, "me", None) else None
-    if not bot_id:
-        me = await client.get_me()
-        bot_id = me.id
-
-    msg_id = await _resolve_userbot_msg_id(bot_id, target)
-    encoded = await encode_string(link_payload(bot_id, msg_id))
-    links = _links_for(token, encoded, name, force_lan=force_lan)
     markup = await _single_markup_async(
-        int(bot_id), int(msg_id),
+        info["chat_id"], info["msg_id"],
         route=("lan" if force_lan else ""),
-        token=token, encoded=encoded, name=name,
-        size=size, unique_id=media_unique_id(target),
+        token=token, encoded=info["encoded"], name=info["name"],
+        size=info["size"], unique_id=info.get("file_unique_id"),
     )
-    await _reply_with_safe_markup(
+    await _c.reply_with_safe_markup(
         message,
-        _format_single_reply(name, size, links, "Userbot stream · keep link private"),
+        _c.format_single_reply(info["name"], info["size"], info["links"], "Userbot stream · keep link private"),
         markup=markup,
     )
 
@@ -977,7 +538,7 @@ async def send_link(client: Client, message: Message, target: Message,
 async def _reply_channel_id(client: Client, message: Message, fwd) -> None:
     """Setup helper: a forwarded channel post reveals that channel's id."""
     if await _require_token(message) is None:
-        return  # not authorised: stay silent, exactly like /dl does
+        return
     chat_id, _origin_msg_id, title = fwd
     dl_id = _dl_channel_id()
     if dl_id is not None and int(dl_id) == int(chat_id):
@@ -995,35 +556,32 @@ async def _reply_channel_id(client: Client, message: Message, fwd) -> None:
     )
 
 
-async def _send_dl_post_link(client: Client, message: Message, dl_id: int,
-                             origin_msg_id: int) -> None:
+async def _send_dl_post_link(
+    client: Client, message: Message, dl_id: int, origin_msg_id: int
+) -> None:
     """Link a file forwarded FROM the DL Channel: already pooled, no copy."""
     token = await _require_token(message)
     if token is None:
-        return  # not authorised: stay silent, exactly like /dl does
+        return
     media = media_of(message)
     if media is None:
         return
     name, size = media
-    await _dedupe_put(media_unique_id(message), origin_msg_id, name, size)
+    uid = media_unique_id(message)
+    await _c.dl_override("_dedupe_put", _dedupe_put)(uid, origin_msg_id, name, size)
     encoded = await encode_string(pool_payload(dl_id, origin_msg_id))
-    links = _links_for(token, encoded, name)
+    links = _c.links_for_route(token, encoded, name)
     markup = await _single_markup_async(
         int(dl_id), int(origin_msg_id), token=token, encoded=encoded, name=name,
-        size=size, unique_id=media_unique_id(message),
+        size=size, unique_id=uid,
     )
-    await _reply_with_safe_markup(
+    await _c.reply_with_safe_markup(
         message,
-        _format_pool_reply(name, size, links, already_pooled=True),
+        _c.format_pool_reply(name, size, links, already_pooled=True),
         markup=markup,
     )
 
 
-#----- Auto-link: any document/video sent to the bot in DM gets its link.
-#----- Channel forwards are special only while they carry setup meaning:
-#----- no DL Channel yet -> the channel-id helper (id discovery); a forward
-#----- from the DL Channel itself -> a direct link to the pooled original.
-#----- Forwards from any other channel are ordinary link requests.
 @Client.on_message(filters.private & (filters.document | filters.video), group=11)
 async def dl_auto_link(client: Client, message: Message):
     _ensure_sweep()
@@ -1061,12 +619,8 @@ _INDEX_PROJECTION = {
 
 #----- DL Index: what's pooled, searchable and pinnable
 async def _index_docs(query=None, limit: int = 10):
-    """Recent DL Index entries, newest first, optionally name-filtered.
-
-    Returns shaped dicts; entries pooled before the index metadata
-    existed simply show their post id as the name.
-    """
-    coll = _dedupe_coll()
+    """Recent DL Index entries, newest first, optionally name-filtered."""
+    coll = _c.dl_override("_dedupe_coll", _dedupe_coll)()
     if coll is None or limit <= 0:
         return []
     q = str(query).lower() if query else None
@@ -1105,7 +659,7 @@ async def _index_docs(query=None, limit: int = 10):
 async def _dl_list(client: Client, message: Message, query: str) -> None:
     token = await _require_token(message)
     if token is None:
-        return  # not authorised: stay silent, exactly like /start does
+        return
     dl_id = _dl_channel_id()
     if dl_id is None:
         await message.reply_text(
@@ -1124,12 +678,12 @@ async def _dl_list(client: Client, message: Message, query: str) -> None:
     lines = []
     for d in docs:
         encoded = await encode_string(pool_payload(dl_id, int(d["msg_id"])))
-        links = _links_for(token, encoded, d["name"])
-        when = (datetime.fromtimestamp(d["pooled_at"]).strftime("%d %b")
-                if d["pooled_at"] else "?")
+        links = _c.links_for_route(token, encoded, d["name"])
+        when = datetime.fromtimestamp(d["pooled_at"]).strftime("%d %b") if d["pooled_at"] else "?"
         lines.append(
             f"{'📌 ' if d['pinned'] else ''}📄 <b>{escape(d['name'])}</b> · "
-            f"{human_size(d['size'])} · {when}\n{_format_links_block(links)}")
+            f"{human_size(d['size'])} · {when}\n{_c.format_links_html(links)}"
+        )
     header = "🗂 <b>DL Index</b>" + (f" · “{escape(query)}”" if query else "")
     await message.reply_text(
         header + "\n\n" + "\n\n".join(lines),
@@ -1141,10 +695,10 @@ async def _dl_list(client: Client, message: Message, query: str) -> None:
 
 async def _dl_pin(client: Client, message: Message, pin: bool) -> None:
     if await _require_token(message) is None:
-        return  # not authorised: stay silent, exactly like /start does
+        return
     target = message.reply_to_message
     unique = media_unique_id(target) if target is not None else None
-    doc = await _dedupe_get(unique) if unique else None
+    doc = await _c.dl_override("_dedupe_get", _dedupe_get)(unique) if unique else None
     if doc is None:
         await message.reply_text(
             "Reply to a pooled file with /dl pin and I'll protect it from "
@@ -1153,7 +707,7 @@ async def _dl_pin(client: Client, message: Message, pin: bool) -> None:
             quote=True,
         )
         return
-    coll = _dedupe_coll()
+    coll = _c.dl_override("_dedupe_coll", _dedupe_coll)()
     if coll is not None:
         try:
             await coll.update_one({"_id": unique}, {"$set": {"pinned": bool(pin)}})
@@ -1171,8 +725,7 @@ async def _dl_pin(client: Client, message: Message, pin: bool) -> None:
 
 #----- Pooled lifecycle: expiry sweep + orphan pruning
 def expired_msg_ids(docs, expire_days, now) -> list:
-    """Channel post ids whose index entries are expired: older than
-    `expire_days` and not pinned. 0 days = never expires."""
+    """Channel post ids whose index entries are expired: older than ``expire_days`` and not pinned."""
     if not expire_days or expire_days <= 0:
         return []
     cutoff = now - expire_days * 86400
@@ -1211,7 +764,7 @@ def _ensure_sweep() -> None:
 
 
 async def _sweep_loop() -> None:
-    await asyncio.sleep(300)  # first pass 5 min after first activity
+    await asyncio.sleep(300)
     while True:
         try:
             if not _get_sweep_lock().locked():
@@ -1255,9 +808,7 @@ async def _sweep_delete_expired(
     return deleted, gone_ids
 
 
-async def _sweep_prune_orphans(
-    coll, client, dl_id: int, check_docs: list
-) -> int:
+async def _sweep_prune_orphans(coll, client, dl_id: int, check_docs: list) -> int:
     pruned = 0
     for i in range(0, len(check_docs), 100):
         chunk = check_docs[i:i + 100]
@@ -1271,9 +822,11 @@ async def _sweep_prune_orphans(
         by_id = {getattr(m, "id", None): m for m in msgs if m is not None}
         for d, mid in zip(chunk, chunk_ids):
             msg = by_id.get(mid)
-            gone = (msg is None or getattr(msg, "empty", False)
-                    or (getattr(msg, "document", None) is None
-                        and getattr(msg, "video", None) is None))
+            gone = (
+                msg is None
+                or getattr(msg, "empty", False)
+                or (getattr(msg, "document", None) is None and getattr(msg, "video", None) is None)
+            )
             if gone:
                 try:
                     await coll.delete_one({"_id": d["_id"]})
@@ -1287,9 +840,7 @@ async def _sweep_batch(
     coll, client, dl_id: int, batch_docs: list,
     days: int, now: float, orphan_budget: int,
 ) -> tuple[int, int, int]:
-    deleted, gone_ids = await _sweep_delete_expired(
-        coll, client, dl_id, batch_docs, days, now,
-    )
+    deleted, gone_ids = await _sweep_delete_expired(coll, client, dl_id, batch_docs, days, now)
     if orphan_budget <= 0:
         return deleted, 0, 0
     check_docs = [
@@ -1304,12 +855,11 @@ async def _sweep_batch(
 
 async def _run_sweep() -> tuple[int, int]:
     async with _get_sweep_lock():
-        coll = _dedupe_coll()
+        coll = _c.dl_override("_dedupe_coll", _dedupe_coll)()
         dl_id = _dl_channel_id()
         client = getattr(botmod, "StreamBot", None)
         if coll is None or dl_id is None or client is None:
             return 0, 0
-        days = 0
         try:
             days = int(getattr(SettingsManager.current(), "dl_expire_days", 0) or 0)
         except (TypeError, ValueError):
@@ -1344,12 +894,13 @@ async def _run_sweep() -> tuple[int, int]:
         if deleted or pruned:
             LOGGER.info(
                 f"[DL] index sweep: deleted {deleted} expired post(s), "
-                f"pruned {pruned} orphan entr{'y' if pruned == 1 else 'ies'}")
+                f"pruned {pruned} orphan entr{'y' if pruned == 1 else 'ies'}"
+            )
         return deleted, pruned
 
 
 async def dl_pooled_count() -> int | None:
-    coll = _dedupe_coll()
+    coll = _c.dl_override("_dedupe_coll", _dedupe_coll)()
     if coll is None:
         return None
     try:
@@ -1366,7 +917,7 @@ async def dl_pooled_count() -> int | None:
 async def clear_all_dl_links() -> dict:
     """Delete all pooled DL posts in dl_channel_id and clear the dedupe index."""
     async with _get_sweep_lock():
-        coll = _dedupe_coll()
+        coll = _c.dl_override("_dedupe_coll", _dedupe_coll)()
         dl_id = _dl_channel_id()
         client = getattr(botmod, "StreamBot", None) or (
             next(iter(botmod.multi_clients.values()), None)
@@ -1460,19 +1011,20 @@ async def _dl_sweep(client: Client, message: Message) -> None:
 async def dl_command(client: Client, message: Message):
     _ensure_sweep()
     args = [a for a in (getattr(message, "command", None) or [])[1:] if a]
-    if args and args[0].lower() == "list":
+    sub = args[0].lower() if args else ""
+    if sub == "list":
         await _dl_list(client, message, " ".join(args[1:]).strip())
         return
-    if args and args[0].lower() == "sweep":
+    if sub == "sweep":
         await _dl_sweep(client, message)
         return
-    if args and args[0].lower() == "clear":
+    if sub == "clear":
         await _dl_clear(client, message)
         return
-    if args and args[0].lower() in ("pin", "unpin"):
-        await _dl_pin(client, message, args[0].lower() == "pin")
+    if sub in ("pin", "unpin"):
+        await _dl_pin(client, message, sub == "pin")
         return
-    force_lan = bool(args and args[0].lower() == "lan")
+    force_lan = sub == "lan"
     target = message.reply_to_message
     if target is None or media_of(target) is None:
         await message.reply_text(
@@ -1526,29 +1078,17 @@ async def _peer_check(client: Client) -> bool:
     return False
 
 
-async def _probe_first_chunk(file_id, chat_id: int, msg_id: int,
-                             client=None, client_index: int = 0):
-    """Time-to-first-chunk through the real buffer engine -> (ms, mbps).
-
-    Reuses the cached streamer from stream_routes when available so
-    /check never leaks background _clean_cache tasks or extra DC
-    sessions.
-    """
+async def _probe_first_chunk(
+    file_id, chat_id: int, msg_id: int, client=None, client_index: int = 0
+):
+    """Time-to-first-chunk through the real buffer engine -> (ms, mbps)."""
     from Backend.helper.buffered_streamer import BufferedByteStreamer
     from Backend.pyrofork.bot import USERBOT_CLIENT_INDEX
 
     if client is None:
         client = botmod.Userbot
         client_index = USERBOT_CLIENT_INDEX
-    streamer = None
-    try:
-        from Backend.fastapi.routes import stream_routes as sr
-        if client_index == USERBOT_CLIENT_INDEX:
-            streamer = sr._get_userbot_streamer()
-        else:
-            streamer = sr._get_streamer(client, client_index)
-    except Exception:
-        streamer = None
+    streamer = _c.get_cached_streamer(client, client_index)
     if streamer is None:
         streamer = BufferedByteStreamer(client, client_index)
     chunk_size = 1024 * 1024
@@ -1572,68 +1112,78 @@ async def _probe_first_chunk(file_id, chat_id: int, msg_id: int,
             pass
 
 
+async def _probe_and_inspect_file(
+    lookup_client, probe_client, chat_id: int, msg_id: int, client_index: int,
+    lines: list, failures: list, timeout_note: str,
+):
+    """Shared file-properties lookup + first-chunk probe for /check."""
+    file_id = None
+    try:
+        from Backend.helper.pyro import get_file_ids
+        file_id = await get_file_ids(lookup_client, chat_id, msg_id)
+        lines.append(
+            f"✓ File: {human_size(file_id.file_size)} · DC{file_id.dc_id}"
+            f" · {escape(str(getattr(file_id, 'mime_type', '') or 'unknown type'))}"
+        )
+    except Exception as e:
+        lines.append(f"✗ File properties: {escape(type(e).__name__)}: {escape(str(e))}")
+        failures.append("file lookup")
+        return None
+
+    try:
+        probe_ms, probe_mbps = await _probe_first_chunk(
+            file_id, chat_id, msg_id, client=probe_client, client_index=client_index
+        )
+        lines.append(f"✓ Probe: first chunk in {probe_ms:.0f} ms (~{probe_mbps:.0f} Mbps)")
+        return probe_ms
+    except asyncio.TimeoutError:
+        lines.append(timeout_note)
+        failures.append("probe timeout")
+    except Exception as e:
+        lines.append(f"✗ Probe: {escape(type(e).__name__)}: {escape(str(e))}")
+        failures.append("probe fetch")
+    return None
+
+
 async def _check_pool_stages(client: Client, target: Message, dl_id: int, lines):
     """DL-channel stages for /check -> (failures, degraded, probe_ms)."""
     failures, degraded, probe_ms = [], [], None
-    lines.append(f"✓ DL Channel: configured (<code>{dl_id}</code>) — "
-                 "pool mode, userbot not used")
+    lines.append(f"✓ DL Channel: configured (<code>{dl_id}</code>) — pool mode, userbot not used")
 
-    bot_id = client.me.id if getattr(client, "me", None) else None
-    if not bot_id:
-        bot_id = (await client.get_me()).id
-
-    # The bot must be an admin in the channel: only admins can post copies.
+    bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
     try:
         member = await client.get_chat_member(dl_id, bot_id)
-        status = str(getattr(getattr(member, "status", ""), "value",
-                             getattr(member, "status", "")))
+        status = str(getattr(getattr(member, "status", ""), "value", getattr(member, "status", "")))
         if status in ("administrator", "creator", "owner"):
             lines.append("✓ Bot: admin in the DL Channel (can post copies)")
         elif status in ("member", "restricted"):
-            lines.append("⚠ Bot: in the DL Channel but not an admin — copies will "
-                         "fail. Fix: Tools → Bot Admin Manager → Apply")
+            lines.append(
+                "⚠ Bot: in the DL Channel but not an admin — copies will fail. "
+                "Fix: Tools → Bot Admin Manager → Apply"
+            )
             degraded.append("bot not admin in DL channel")
         else:
             lines.append(f"✗ Bot: status in the DL Channel is '{escape(str(status or 'unknown'))}'")
             failures.append("bot not in DL channel")
     except Exception as e:
-        lines.append(f"✗ Bot: cannot access the DL Channel ({escape(type(e).__name__)}: {escape(str(e))}) — "
-                     "check the ID in Settings and that the bot was added")
+        lines.append(
+            f"✗ Bot: cannot access the DL Channel ({escape(type(e).__name__)}: {escape(str(e))}) — "
+            "check the ID in Settings and that the bot was added"
+        )
         failures.append("DL channel access")
 
-    doc = await _dedupe_get(media_unique_id(target))
+    doc = await _c.dl_override("_dedupe_get", _dedupe_get)(media_unique_id(target))
     pooled_msg = int(doc["msg_id"]) if doc else None
     if pooled_msg is not None:
         lines.append(f"✓ Copy: already pooled as post {pooled_msg}")
+        probe_ms = await _probe_and_inspect_file(
+            client, client, dl_id, pooled_msg, 0, lines, failures,
+            f"✗ Probe: no data within {PROBE_TIMEOUT_S:.0f}s — a pool session is likely flood-penalised or the DC is unreachable",
+        )
     else:
         lines.append("• Copy: not pooled yet — the first /dl copies it into the channel")
 
-    file_id = None
-    if pooled_msg is not None:
-        try:
-            from Backend.helper.pyro import get_file_ids
-
-            file_id = await get_file_ids(client, dl_id, pooled_msg)
-            lines.append(f"✓ File: {human_size(file_id.file_size)} · DC{file_id.dc_id}"
-                         f" · {escape(str(getattr(file_id, 'mime_type', '') or 'unknown type'))}")
-        except Exception as e:
-            lines.append(f"✗ File properties: {escape(type(e).__name__)}: {escape(str(e))}")
-            failures.append("file lookup")
-
-    if file_id is not None:
-        try:
-            probe_ms, probe_mbps = await _probe_first_chunk(
-                file_id, dl_id, pooled_msg, client=client, client_index=0)
-            lines.append(f"✓ Probe: first chunk in {probe_ms:.0f} ms (~{probe_mbps:.0f} Mbps)")
-        except asyncio.TimeoutError:
-            lines.append(f"✗ Probe: no data within {PROBE_TIMEOUT_S:.0f}s — a pool "
-                         "session is likely flood-penalised or the DC is unreachable")
-            failures.append("probe timeout")
-        except Exception as e:
-            lines.append(f"✗ Probe: {escape(type(e).__name__)}: {escape(str(e))}")
-            failures.append("probe fetch")
-
-    bots = _pool_bot_count()
+    bots = _c.pool_bot_count()
     lines.append(f"Pool: {bots} bot{'s' if bots != 1 else ''} serve pooled links")
     return failures, degraded, probe_ms
 
@@ -1642,12 +1192,13 @@ def _finish_check(lines, failures, degraded, probe_ms) -> str:
     """Append the buffer line + verdict to a /check report; return the text."""
     try:
         from Backend.helper import stream_buffer as sb
-
         pol = sb.get_policy()
         snap = sb.METRICS.snapshot()
-        lines.append(f"Buffer: {pol.profile} · workers {pol.workers} · "
-                     f"per-client cap {pol.per_client_cap} · cache {pol.cache_mb} MB · "
-                     f"floods {snap['floods_seen']} · stalls {snap['stall_timeouts']}")
+        lines.append(
+            f"Buffer: {pol.profile} · workers {pol.workers} · "
+            f"per-client cap {pol.per_client_cap} · cache {pol.cache_mb} MB · "
+            f"floods {snap['floods_seen']} · stalls {snap['stall_timeouts']}"
+        )
     except Exception:
         pass
 
@@ -1668,34 +1219,30 @@ def _finish_check(lines, failures, degraded, probe_ms) -> str:
 
 
 async def run_check(client: Client, message: Message, target: Message) -> None:
-    """Reply to `message` with a staged health report for `target`'s file."""
-    token = await _require_token(message)
-    if token is None:
-        return  # not authorised: stay silent, exactly like /dl does
+    """Reply to ``message`` with a staged health report for ``target``'s file."""
+    if await _require_token(message) is None:
+        return
 
     media = media_of(target)
     if media is None:
         return
     name, _size = media
     lines = [f"🩺 <b>Link check</b> — <code>{escape(name)}</code>", "✓ Access: token valid"]
-    failures = []
-    degraded = []
+    failures, degraded = [], []
 
     dl_id = _dl_channel_id()
     if dl_id is not None:
-        failures, degraded, probe_ms = await _check_pool_stages(
-            client, target, dl_id, lines)
+        failures, degraded, probe_ms = await _check_pool_stages(client, target, dl_id, lines)
         await message.reply_text(
             _finish_check(lines, failures, degraded, probe_ms),
-            quote=True, parse_mode=enums.ParseMode.HTML,
-            disable_web_page_preview=True)
+            quote=True, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+        )
         return
 
     if botmod.Userbot is None:
         lines.append("✗ Userbot: not configured — DM links cannot stream")
         lines.append("\n<b>Verdict: broken</b> — no userbot on this server.")
-        await message.reply_text("\n".join(lines), quote=True,
-                                 parse_mode=enums.ParseMode.HTML)
+        await message.reply_text("\n".join(lines), quote=True, parse_mode=enums.ParseMode.HTML)
         return
     ub_name = getattr(getattr(botmod.Userbot, "me", None), "username", None)
     lines.append(f"✓ Userbot: configured{f' (@{escape(ub_name)})' if ub_name else ''}")
@@ -1706,51 +1253,29 @@ async def run_check(client: Client, message: Message, target: Message) -> None:
         lines.append("✗ Peer: userbot cannot resolve this bot")
         failures.append("peer resolution")
 
-    bot_id = client.me.id if getattr(client, "me", None) else None
-    if not bot_id:
-        bot_id = (await client.get_me()).id
-
+    bot_id = client.me.id if getattr(client, "me", None) else (await client.get_me()).id
     found = await _scan_userbot_view(bot_id, target)
     if found is not None:
         lines.append(f"✓ Message: found in the userbot's view (id {found})")
         msg_id = found
     else:
-        lines.append("⚠ Message: not matched in the userbot's recent view — "
-                     "the link would carry the bot-side id, which is unreliable")
+        lines.append(
+            "⚠ Message: not matched in the userbot's recent view — "
+            "the link would carry the bot-side id, which is unreliable"
+        )
         degraded.append("message not matched in userbot view")
         msg_id = target.id
 
-    file_id = None
-    try:
-        from Backend.helper.pyro import get_file_ids
-
-        file_id = await get_file_ids(botmod.Userbot, bot_id, msg_id)
-        lines.append(f"✓ File: {human_size(file_id.file_size)} · DC{file_id.dc_id}"
-                     f" · {escape(str(getattr(file_id, 'mime_type', '') or 'unknown type'))}")
-    except Exception as e:
-        lines.append(f"✗ File properties: {escape(type(e).__name__)}: {escape(str(e))}")
-        failures.append("file lookup")
-
-    probe_ms = None
-    if file_id is not None:
-        try:
-            probe_ms, probe_mbps = await _probe_first_chunk(file_id, bot_id, msg_id)
-            lines.append(f"✓ Probe: first chunk in {probe_ms:.0f} ms (~{probe_mbps:.0f} Mbps)")
-        except asyncio.TimeoutError:
-            lines.append(f"✗ Probe: no data within {PROBE_TIMEOUT_S:.0f}s — the session "
-                         "is likely flood-penalised or the DC is unreachable")
-            failures.append("probe timeout")
-        except Exception as e:
-            lines.append(f"✗ Probe: {escape(type(e).__name__)}: {escape(str(e))}")
-            failures.append("probe fetch")
-
+    probe_ms = await _probe_and_inspect_file(
+        botmod.Userbot, None, bot_id, msg_id, botmod.USERBOT_CLIENT_INDEX, lines, failures,
+        f"✗ Probe: no data within {PROBE_TIMEOUT_S:.0f}s — the session is likely flood-penalised or the DC is unreachable",
+    )
     await message.reply_text(
         _finish_check(lines, failures, degraded, probe_ms),
-        quote=True, parse_mode=enums.ParseMode.HTML,
-        disable_web_page_preview=True)
+        quote=True, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True,
+    )
 
 
-#----- /check: reply to any file in this chat to pre-flight its link path
 @Client.on_message(filters.command("check") & filters.private, group=11)
 async def dl_check_command(client: Client, message: Message):
     target = message.reply_to_message

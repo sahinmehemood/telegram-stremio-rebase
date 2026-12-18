@@ -1742,31 +1742,26 @@ async def get_user_activity_api(page: int = 1, per_page: int = 5):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def session_send_code_api(payload: dict):
+async def _call_session(coro):
+    """Run a session auth coroutine, mapping ValueError to HTTP 400 and unexpected errors to HTTP 500."""
     try:
-        return await start_login(payload.get("phone"))
+        return await coro
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def session_send_code_api(payload: dict):
+    return await _call_session(start_login(payload.get("phone")))
 
 
 async def session_verify_code_api(payload: dict):
-    try:
-        return await submit_code(payload.get("login_id"), payload.get("code"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return await _call_session(submit_code(payload.get("login_id"), payload.get("code")))
 
 
 async def session_verify_password_api(payload: dict):
-    try:
-        return await submit_password(payload.get("login_id"), payload.get("password"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return await _call_session(submit_password(payload.get("login_id"), payload.get("password")))
 
 
 async def session_status_api():
@@ -1794,15 +1789,27 @@ async def session_remove_api():
 # Settings API
 # ─────────────────────────────────────────────────────────────────────────────
 
+_SECRET_SETTINGS_KEYS = ("admin_password", "session_secret", "library_bridge_secret")
+
+
+def _clamp_int_fields(payload: dict, keys, ranges: dict) -> None:
+    """Validate integer payload keys (rejecting bool/non-int) and clamp to ranges[key]."""
+    for key in keys:
+        if key not in payload:
+            continue
+        val = payload[key]
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise HTTPException(status_code=400, detail=f"'{key}' must be an integer.")
+        lo, hi = ranges[key]
+        payload[key] = max(lo, min(hi, val))
+
+
 async def get_settings_api() -> dict:
 
     data = SettingsManager.current().to_dict()
-    data["admin_password_set"] = bool(data.get("admin_password"))
-    data["admin_password"] = ""
-    data["session_secret_set"] = bool(data.get("session_secret"))
-    data["session_secret"] = ""
-    data["library_bridge_secret_set"] = bool(data.get("library_bridge_secret"))
-    data["library_bridge_secret"] = ""
+    for secret_key in _SECRET_SETTINGS_KEYS:
+        data[f"{secret_key}_set"] = bool(data.get(secret_key))
+        data[secret_key] = ""
 
     try:
         data["database_list"] = db.get_database_list()
@@ -1833,15 +1840,20 @@ async def get_settings_api() -> dict:
 async def update_settings_api(payload: dict) -> dict:
 
     #----- Empty password string means leave it unchanged
-    if "admin_password" in payload and not str(payload["admin_password"]).strip():
-        del payload["admin_password"]
-    if "session_secret" in payload and not str(payload["session_secret"]).strip():
-        del payload["session_secret"]
-    if "library_bridge_secret" in payload and not str(payload["library_bridge_secret"]).strip():
-        del payload["library_bridge_secret"]
+    for secret_key in _SECRET_SETTINGS_KEYS:
+        if secret_key in payload and not str(payload[secret_key]).strip():
+            del payload[secret_key]
 
     #----- Type coercion and validation
-    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "subscription", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster", "buffer_enabled", "buffer_adaptive"}
+    bool_keys = {
+        "replace_mode", "duplicate_protection", "hide_catalog", "subscription",
+        "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content",
+        "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled",
+        "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle",
+        "fanart_low_res_poster", "buffer_enabled", "buffer_adaptive",
+        "flood_alert_enabled", "buffer_seek_burst", "prewarm_enabled",
+        "local_dl_enabled", "library_enabled",
+    }
     for key in bool_keys:
         if key in payload:
             payload[key] = bool(payload[key])
@@ -1898,30 +1910,17 @@ async def update_settings_api(payload: dict) -> dict:
             raise HTTPException(status_code=400, detail="buffer_profile must be conservative, balanced, aggressive or custom")
     from Backend.helper.stream_buffer import RANGES as _buffer_ranges
 
-    for _key in ("buffer_workers", "buffer_readahead_mb", "buffer_cache_mb", "buffer_stall_timeout", "buffer_disk_cache_mb"):
-        if _key in payload:
-            _v = payload[_key]
-            if isinstance(_v, bool) or not isinstance(_v, int):
-                raise HTTPException(status_code=400, detail=f"'{_key}' must be an integer.")
-            _lo, _hi = _buffer_ranges[_key]
-            payload[_key] = max(_lo, min(_hi, _v))
-    if "flood_alert_enabled" in payload:
-        payload["flood_alert_enabled"] = bool(payload["flood_alert_enabled"])
-    if "buffer_seek_burst" in payload:
-        payload["buffer_seek_burst"] = bool(payload["buffer_seek_burst"])
+    _clamp_int_fields(
+        payload,
+        ("buffer_workers", "buffer_readahead_mb", "buffer_cache_mb", "buffer_stall_timeout", "buffer_disk_cache_mb"),
+        _buffer_ranges,
+    )
 
     #----- Pre-Warm: strict int bounds from prewarm.RANGES
     from Backend.helper.prewarm import RANGES as _prewarm_ranges
 
-    for _key in ("prewarm_head_mb", "prewarm_tail_mb"):
-        if _key in payload:
-            _v = payload[_key]
-            if isinstance(_v, bool) or not isinstance(_v, int):
-                raise HTTPException(status_code=400, detail=f"'{_key}' must be an integer.")
-            _lo, _hi = _prewarm_ranges[_key]
-            payload[_key] = max(_lo, min(_hi, _v))
-    if "prewarm_enabled" in payload:
-        payload["prewarm_enabled"] = bool(payload["prewarm_enabled"])
+    _clamp_int_fields(payload, ("prewarm_head_mb", "prewarm_tail_mb"), _prewarm_ranges)
+
     if "approver_ids" in payload:
         if not isinstance(payload["approver_ids"], list):
             raise HTTPException(status_code=400, detail="'approver_ids' must be a list.")
@@ -1929,11 +1928,9 @@ async def update_settings_api(payload: dict) -> dict:
             payload["approver_ids"] = [int(v) for v in payload["approver_ids"] if str(v).strip()]
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="All approver_ids must be numeric Telegram user IDs.")
-    if "dl_expire_days" in payload:
-        _v = payload["dl_expire_days"]
-        if isinstance(_v, bool) or not isinstance(_v, int):
-            raise HTTPException(status_code=400, detail="'dl_expire_days' must be an integer.")
-        payload["dl_expire_days"] = max(0, min(3650, _v))
+
+    _clamp_int_fields(payload, ("dl_expire_days",), {"dl_expire_days": (0, 3650)})
+
     if "lan_base_url" in payload:
         _lan = str(payload["lan_base_url"] or "").strip().rstrip("/")
         if _lan and not _lan.startswith(("http://", "https://")):
@@ -1944,28 +1941,18 @@ async def update_settings_api(payload: dict) -> dict:
         if _mode not in ("tailnet", "lan", "both"):
             raise HTTPException(status_code=400, detail="'lan_mode' must be tailnet, lan, or both.")
         payload["lan_mode"] = _mode
-    if "local_dl_enabled" in payload:
-        payload["local_dl_enabled"] = bool(payload["local_dl_enabled"])
+
+    from Backend.helper.local_storage import DEFAULT_LOCAL_DIR, RANGES as _local_ranges
+
     if "local_dl_dir" in payload:
         _dir = str(payload["local_dl_dir"] or "").strip()
-        payload["local_dl_dir"] = _dir or "/sdcard/Download/dl-links"
-    if "local_dl_max_gb" in payload:
-        _v = payload["local_dl_max_gb"]
-        if isinstance(_v, bool) or not isinstance(_v, int):
-            raise HTTPException(status_code=400, detail="'local_dl_max_gb' must be an integer.")
-        payload["local_dl_max_gb"] = max(1, min(500, _v))
-    if "local_dl_expire_days" in payload:
-        _v = payload["local_dl_expire_days"]
-        if isinstance(_v, bool) or not isinstance(_v, int):
-            raise HTTPException(status_code=400, detail="'local_dl_expire_days' must be an integer.")
-        payload["local_dl_expire_days"] = max(0, min(3650, _v))
+        payload["local_dl_dir"] = _dir or DEFAULT_LOCAL_DIR
+    _clamp_int_fields(payload, ("local_dl_max_gb", "local_dl_expire_days"), _local_ranges)
 
     #----- Library: same strict pattern (the library_core plugin reads
     #----- these keys live from the settings snapshot; an empty bridge
     #----- secret means "keep the current one" and is dropped at the
     #----- top of this function, like admin_password / session_secret)
-    if "library_enabled" in payload:
-        payload["library_enabled"] = bool(payload["library_enabled"])
     if "library_channels" in payload:
         if not isinstance(payload["library_channels"], list):
             raise HTTPException(status_code=400, detail="'library_channels' must be a list.")
@@ -2016,48 +2003,23 @@ async def update_settings_api(payload: dict) -> dict:
             )
         return channel
 
-    if "auth_channels" in payload:
-        cleaned = []
-        for channel in payload["auth_channels"]:
-            c = _validate_channel_id(channel, "auth channel")
-            if c:
-                cleaned.append(c)
-        payload["auth_channels"] = cleaned
+    for key, label in (
+        ("auth_channels", "auth channel"),
+        ("global_search_channels", "global search channel"),
+        ("anime_channels", "anime channel"),
+        ("manual_channels", "manual channel"),
+    ):
+        if key in payload:
+            payload[key] = [c for ch in payload[key] if (c := _validate_channel_id(ch, label))]
 
-    if "global_search_channels" in payload:
-        cleaned = []
-        for channel in payload["global_search_channels"]:
-            c = _validate_channel_id(channel, "global search channel")
-            if c:
-                cleaned.append(c)
-        payload["global_search_channels"] = cleaned
+    for key, label in (
+        ("announcement_channel", "announcement channel"),
+        ("skip_channel", "skip channel"),
+    ):
+        if payload.get(key):
+            payload[key] = _validate_channel_id(payload[key], label)
 
-    if "anime_channels" in payload:
-        cleaned = []
-        for channel in payload["anime_channels"]:
-            c = _validate_channel_id(channel, "anime channel")
-            if c:
-                cleaned.append(c)
-        payload["anime_channels"] = cleaned
-
-    if "manual_channels" in payload:
-        cleaned = []
-        for channel in payload["manual_channels"]:
-            c = _validate_channel_id(channel, "manual channel")
-            if c:
-                cleaned.append(c)
-        payload["manual_channels"] = cleaned
-
-    if "announcement_channel" in payload and payload["announcement_channel"]:
-        payload["announcement_channel"] = _validate_channel_id(
-            payload["announcement_channel"], "announcement channel"
-        )
-
-    if "skip_channel" in payload and payload["skip_channel"]:
-        payload["skip_channel"] = _validate_channel_id(
-            payload["skip_channel"], "skip channel"
-        )
-
+    # Explicit call preserved for tests/test_static_seams.py
     if "dl_channel_id" in payload and payload["dl_channel_id"]:
         payload["dl_channel_id"] = _validate_channel_id(
             payload["dl_channel_id"], "DL channel"
@@ -2805,11 +2767,16 @@ async def list_local_downloads_api() -> dict:
     return {"status": "success", **(await _enriched_local_snapshot())}
 
 
-async def pin_local_download_api(payload: dict) -> dict:
-    from Backend.helper import local_storage as ls
-    key = str((payload or {}).get("key") or "").strip()
+def _require_local_key(raw) -> str:
+    key = str(raw or "").strip()
     if not key:
         raise HTTPException(status_code=400, detail="'key' is required.")
+    return key
+
+
+async def pin_local_download_api(payload: dict) -> dict:
+    from Backend.helper import local_storage as ls
+    key = _require_local_key((payload or {}).get("key"))
     pinned = bool((payload or {}).get("pinned", True))
     doc = await ls.set_pinned(key, pinned)
     if doc is None:
@@ -2824,9 +2791,7 @@ async def pin_local_download_api(payload: dict) -> dict:
 async def delete_local_download_api(key: str) -> dict:
     from Backend.helper import local_storage as ls
     from Backend.pyrofork.plugins.local_download_hooks import cancel_local_downloads
-    key = str(key or "").strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="'key' is required.")
+    key = _require_local_key(key)
     cancel_local_downloads(key)
     ok = await ls.delete_local_file(key)
     if not ok:

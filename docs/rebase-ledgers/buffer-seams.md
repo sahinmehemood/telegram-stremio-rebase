@@ -100,3 +100,50 @@ Line numbers are NEW-file (post-edit) line numbers unless marked "old".
 - Donation removal (DESIGN §7, separate commit), DL Link / Pre-Warm / Librarian /
   Update Manager keys, cards, and validations that share files above — later phases.
 - `patches/`, `tools/reapply.sh` — not recreated in this phase.
+
+## Addendum — `staging-rc` (through `b530bc9` + FastAPI cleanup)
+
+- **`Backend/helper/stream_pool.py`** (shared Telegram pool & streamer registry):
+  - Houses `select_best_client`, `get_parallel_prefetch`, `get_streamer`,
+    `get_userbot_streamer`, `warm_streamers`, `prefetch_for`, `gather_extra_clients`,
+    `db_client`, `_pool` ContextVar, and `_streamer_by_client` dict (plus `_get_streamer`,
+    `_get_userbot_streamer`, `_prefetch_for`, `_db_client` aliases) so both FastAPI routes
+    and Pyrofork plugins share one registry without layer-inverted imports.
+- **`Backend/fastapi/routes/stream_routes.py`**:
+  - Delegates pool/streamer helpers cleanly to `Backend.helper.stream_pool` when
+    importable (sharing `_pool` and `_streamer_by_client` in-process), with an
+    `ImportError` fallback branch preserving `_get_streamer`, `_get_userbot_streamer`,
+    `select_best_client`, `get_parallel_prefetch`, `gather_extra_clients`, `_db_client`,
+    `_pool`, `_streamer_by_client`, and both `BufferedByteStreamer(...)` factory seams
+    for isolated test-stub runs (`tests/test_stream_pool_and_head.py`,
+    `tests/test_static_seams.py`).
+  - `select_best_client` penalizes cooling clients via `sb.get_cooldowns().is_cooling(idx)`.
+  - `gather_extra_clients` attaches all healthy sibling pool bots when `policy.enabled`
+    and `force_pool=True` (independent of `get_parallel_prefetch` cap) for failover/handoff.
+  - `HEAD` requests short-circuit before `gather_extra_clients`, `prefetch_stream`, and
+    `track_usage` (`tests/test_stream_pool_and_head.py`).
+  - Extracted `_serve_single_telegram_file` and `_serve_virtual_telegram_file` to
+    eliminate duplication across normal and global streamers.
+- **`Backend/helper/policy_utils.py`, `Backend/helper/stream_buffer.py` & `Backend/helper/buffered_streamer.py`**:
+  - `policy_utils.py` (`as_int`, `clamp`, `clamp_key`, `load_sibling`) deduplicates
+    integer parsing/clamping across `stream_buffer.py`, `prewarm.py`, and
+    `local_storage.py` (with standalone `tests/_loader.py` sibling fallback).
+  - `DiskTier` includes thread-safe locking and `_gen` generation guard on `put`/`clear`,
+    plus `has()` backing-file existence verification (`tests/test_release_bugfixes.py`).
+  - `FloodAlerter` wired to `Backend/pyrofork/plugins/buffer_alerts.py` via
+    `set_flood_sender`, gated by `flood_alert_enabled`.
+- **`Backend/fastapi/routes/api_routes.py` & `Backend/fastapi/main.py`**:
+  - Added `clear_buffer_cache_api` (`POST /api/admin/buffer/clear-cache`) and `buffer`
+    snapshot in `get_settings_live_stats_api` (`GET /api/admin/settings/live-stats`).
+  - `update_settings_api` uses `_clamp_int_fields` with `stream_buffer.RANGES`
+    (`_buffer_ranges`) and coerces `buffer_enabled`, `buffer_adaptive`,
+    `flood_alert_enabled`, `buffer_seek_burst` via `bool_keys`.
+- **`Backend/fastapi/templates/settings.html`**:
+  - Live buffer metrics block (`buffer-ram-val`, `buffer-disk-val`, `buffer-speed-val`,
+    `buffer-rss-val`, `buffer-live-meta`) + `clear-buffer-cache-btn` (`clearBufferCache()`
+    via `postAdminAction`).
+  - `BUFFER_PRESETS` remains synced with `stream_buffer.PROFILES`
+    (`tests/test_static_seams.py`).
+- **`Backend/helper/pyro.py` & `Backend/pyrofork/clients.py`**:
+  - Added `/clearcache` bot command; `clients.py` tolerates failed client startup (`None`)
+    and clears `client_failures` on stop.
